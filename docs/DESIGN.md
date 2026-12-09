@@ -278,10 +278,12 @@ then the `CreatePointLight` hook registers them. Dedupe by pointer makes the ord
 
 ## 6. Removal
 
-Hook `0x1414A1250`, the shared core from A — not only the two wrappers, which would miss the
-three direct callers. On removal: erase the entry (before the original), free its slot, erase
-pending dirty marks and queued builds, and push the event. Clear the registry on
-`kPreLoadGame`, `kPostLoadGame`, `kNewGame`.
+Hook `0x1414A1250`, the shared core from A — not only the two wrappers, which would miss
+the three direct callers. The hook erases the registry entry and pushes the event before the
+original. The core queues the entry into `[this+0x178]` and increments its refcount; it does
+not unlink it from `+0x130`/`+0x148`. The callers release their temporary references, and the
+engine's deferred queue processing performs the actual unlink. Clear the registry on
+`kPreLoadGame` only; `OnLoadGame` keeps the ForceNow cell timer.
 
 ## 7. Cell-enter tracking (Stage 1) and build gating
 

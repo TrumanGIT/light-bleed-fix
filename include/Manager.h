@@ -13,10 +13,13 @@
 #include "RE/N/NiPoint3.h"
 #include "RE/T/TESObjectREFR.h"
 #include "RE/T/TESObjectLIGH.h"
+#include "REL/Version.h"
 
 namespace Manager {
 
 using Clock = std::chrono::steady_clock;
+
+inline REL::Version g_runtimeVersion{};
 
 inline std::int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();

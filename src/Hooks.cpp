@@ -12,12 +12,6 @@
 
 namespace {
 
-constexpr std::uintptr_t kRemoveLightCore = 0x1414A1250;
-constexpr std::uintptr_t kAddLight = 0x1414A0940;
-constexpr std::uintptr_t kCreatePointLight = 0x14026EC50;
-constexpr std::uintptr_t kEnable = 0x1402EC2B0;
-constexpr std::uintptr_t kDisable = 0x1402ECDA0;
-
 Hooks::RemoveLightCoreFn g_removeLightTrampoline = nullptr;
 Hooks::AddLightFn g_addLightTrampoline = nullptr;
 Hooks::CreatePointLightFn g_createPointLightTrampoline = nullptr;
@@ -63,23 +57,25 @@ std::string ArrivalText() {
 
 void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action) {
     if (a_ref == nullptr) {
-        logger::info("{} ref=00000000 baseType=None static=false thread={} lightsWithin1000=0",
-            a_action, GetCurrentThreadId());
         return;
     }
 
     auto* base = a_ref->GetBaseObject();
     const auto type = base != nullptr ? base->GetFormType() : RE::FormType::None;
-    const bool isStatic = type == RE::FormType::Static;
-    const auto count = Manager::CountWithin(a_ref->GetPosition(), 1000.0f);
-
-    logger::info("{} ref={:08X} baseType={} static={} thread={} lightsWithin1000={}",
-        a_action, a_ref->GetFormID(), Manager::FormTypeName(type),
-        isStatic ? "true" : "false", GetCurrentThreadId(), count);
-
-    if (isStatic) {
-        Manager::MarkNearbyDirty(a_ref, true);
+    if (type != RE::FormType::Static) {
+        return;
     }
+
+    const auto count = Manager::CountWithin(a_ref->GetPosition(), 1000.0f);
+    if (count == 0) {
+        return;
+    }
+
+    logger::info("{} ref={:08X} baseType={} static=true thread={} lightsWithin1000={}",
+        a_action, a_ref->GetFormID(), Manager::FormTypeName(type),
+        GetCurrentThreadId(), count);
+
+    Manager::MarkNearbyDirty(a_ref, true);
 }
 
 std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>* a_entry, void* a_lockOwner, void* a_lockIndex, std::int32_t a_flags) {
@@ -122,9 +118,14 @@ RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_para
         if (runtime && !Manager::g_registry.Contains(a_light)) {
             Manager::Entry entry{};
             entry.refFormID = overlay->lighFormId;
+            entry.position = a_light->world.translate;
             entry.radius = overlay->radius;
             entry.cellID = Manager::g_cellState.CellID();
             entry.firstSeen = Manager::NowMs();
+            if (a_light->world.translate.x == 0.0f && a_light->world.translate.y == 0.0f && a_light->world.translate.z == 0.0f) {
+                logger::info("AddLight runtime zero position ptr={:x} thread={}",
+                    reinterpret_cast<std::uintptr_t>(a_light), GetCurrentThreadId());
+            }
             const bool registered = Manager::g_registry.Register(a_light, std::move(entry));
             logger::info("AddLight runtime registered ptr={:x} registered={} thread={}",
                 reinterpret_cast<std::uintptr_t>(a_light),
@@ -192,10 +193,10 @@ void EnableHook(RE::TESObjectREFR* a_this) {
     }
 }
 
-void DisableHook(RE::TESObjectREFR* a_this, bool a_enable) {
-    LogStaticChange(a_this, a_enable ? "Enable" : "Disable");
+void DisableHook(RE::TESObjectREFR* a_this, bool a_disable) {
+    LogStaticChange(a_this, a_disable ? "Disable" : "Enable");
     if (g_disableTrampoline != nullptr) {
-        g_disableTrampoline(a_this, a_enable);
+        g_disableTrampoline(a_this, a_disable);
     }
 }
 
@@ -205,9 +206,38 @@ namespace Hooks {
 
 bool Install() {
     static std::atomic<bool> installed{ false };
-    if (installed.exchange(true)) {
+    if (installed.load()) {
         return true;
     }
+
+    logger::info("runtime version={}", Manager::g_runtimeVersion.string("."));
+    if (Manager::g_runtimeVersion != REL::Version{ 1, 6, 1170, 0 }) {
+        logger::error("unsupported runtime {} (expected 1.6.1170); not installing hooks",
+            Manager::g_runtimeVersion.string("."));
+        return false;
+    }
+
+    HMODULE shaders = GetModuleHandleA("CommunityShaders.dll");
+    if (shaders == nullptr) {
+        logger::error("CommunityShaders.dll is not loaded; not installing hooks or starting worker");
+        return false;
+    }
+
+    wchar_t shadersPath[MAX_PATH]{};
+    if (GetModuleFileNameW(shaders, shadersPath, MAX_PATH) != 0) {
+        const auto version = REL::GetFileVersion(std::wstring(shadersPath));
+        logger::info("CommunityShaders loaded version={}",
+            version ? version->string(".") : "unknown");
+    } else {
+        logger::info("CommunityShaders loaded (path unavailable)");
+    }
+
+    const auto moduleBase = REL::Module::get().base();
+    const auto kRemoveLightCore = moduleBase + (0x1414A1250 - 0x140000000);
+    const auto kAddLight = moduleBase + (0x1414A0940 - 0x140000000);
+    const auto kCreatePointLight = moduleBase + (0x14026EC50 - 0x140000000);
+    const auto kEnable = moduleBase + (0x1402EC2B0 - 0x140000000);
+    const auto kDisable = moduleBase + (0x1402ECDA0 - 0x140000000);
 
     g_removeLightTrampoline = reinterpret_cast<RemoveLightCoreFn>(clib_utilsQTR::write_prologue_hook(kRemoveLightCore, &RemoveLightCoreHook));
     g_addLightTrampoline = reinterpret_cast<AddLightFn>(clib_utilsQTR::write_prologue_hook(kAddLight, &AddLightHook));
@@ -225,6 +255,9 @@ bool Install() {
         reinterpret_cast<std::uintptr_t>(g_enableTrampoline),
         reinterpret_cast<std::uintptr_t>(g_disableTrampoline));
 
+    if (ok) {
+        installed.store(true);
+    }
     return ok;
 }
 

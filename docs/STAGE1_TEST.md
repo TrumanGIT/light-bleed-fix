@@ -11,6 +11,9 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
   (`ApoParWall01`, +X side).
 - Capture the SKSE log; keep plugin logging at verbose enough to see registration, cell-enter,
   threshold, backstop, enable/disable, and removal lines.
+- Runtime/CS: expect `runtime version=1.6.1170.0` and either
+  `CommunityShaders loaded version=...` or, if CommunityShaders.dll is absent, an error and no
+  hooks/worker. If the runtime is not 1.6.1170, expect an error and no hook installation.
 - Baseline log lines to expect:
   - one sink registration line (and a skip line if the data-loaded path fires again);
   - cell-enter lines: cell form ID, `IsInteriorCell()`, timestamp/ms;
@@ -20,12 +23,16 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
     cell form ID;
   - `AddLight` lines: light pointer, `ref=00000000` (AddLight runs inside CreatePointLight
     before the ref is attached to the returned light), LIGH form ID, overlay flags, runtime
-    flag, thread ID, `arrival=...`, and cell ID;
+    flag, thread ID, `arrival=...`, and cell ID. A runtime light with a zero world translate
+    also logs `AddLight runtime zero position ptr=...`.
   - `registered light not built after 3 s` lines: pointer, ref, cell, firstSeen/age, once per
     registered light;
   - `RemoveLight` lines: pointer, registered or not, thread ID, registry size after the erase;
-  - `Enable`/`Disable` lines: ref form ID, base form type, Static or not, thread ID, and the
-    number of registered lights within 1000 units;
+  - `Enable`/`Disable` lines only for Static refs with `lightsWithin1000 > 0`: ref form ID,
+    thread ID, and the number of registered lights within 1000 units. Non-Static refs and
+    Static refs with zero nearby lights log nothing.
+  - `cross-check registered-not-in-scene ptr=...` and
+    `cross-check scene-not-registered ptr=...` lines when the INI cross-check is enabled;
   - queue add/remove/rebuild trace lines.
 - The 3-second backstop is expected once per registered light in Stage 1 (nothing is built), and
   it stops if the light is removed.
@@ -59,8 +66,9 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
    one `cell loaded after 1 s` ~1 s after load. The manager also forces `cellEnterTime = now` on
    `kPostLoadGame`/`kNewGame` and logs `load game: cell enter forced cell=... interior=...`,
    so a fresh threshold must appear even if the cell-enter event does not fire.
-3. Lights arriving after the load should log ms since the post-load enter; pre-load registrations
-   are cleared/re-registered per the load rules (§6 of DESIGN.md).
+3. Lights arriving after the load should log ms since the post-load enter; the registry is
+   cleared on `kPreLoadGame` and not on `kPostLoadGame`, so lights for the loaded cell are
+   re-created/re-registered as the cell loads.
 4. Pass: exactly one sink registration for the session (plus explicit skip lines), one threshold
    log per post-load cell enter, and no per-frame spam from the 3 s backstop.
 
@@ -74,7 +82,8 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
    and a `queue rebuild marked` line when the ref is Static and at least one nearby light is
    marked dirty.
 3. Pass: both calls log with the same ref form ID; the count includes the test light when it is
-   registered and within 1000; a non-Static ref would log `static=false` and no rebuild trace.
+   registered and within 1000; a non-Static ref, or a Static ref with zero nearby lights,
+   logs nothing and no rebuild trace.
 
 ### Papyrus
 
@@ -90,7 +99,8 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
    `baseType=Static static=true` and a count of at least the test light when it is registered
    and within 1000; `DisableNoWait`/`EnableNoWait` may use another thread.
 4. Pass: all four log; the collector skips disabled refs (Stage 1 does not build, so there is no
-   visual change); a non-Static ref logs `static=false` and does not mark dirty.
+   visual change); a non-Static ref, or a Static ref with zero nearby lights, logs nothing and
+   does not mark dirty.
 
 ## 5. Fast travel out of the cell and back
 
@@ -112,6 +122,11 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
    3-second backstop must stop for that light (no further backstop line).
 4. Pass: a registered removal reduces the registry size by 1 and the backstop does not repeat;
    an unregistered removal is logged and leaves the size unchanged.
+5. Note: the RemoveLight log is the registry erase plus the deferred queue push. The core
+   `0x1414A1250` appends the entry to `[this+0x178]`; it does not remove it from
+   `+0x130`/`+0x148`. The actual unlink is deferred to the engine's queue processing, so the
+   light may remain in the scene lists briefly after the log. The backstop stops when the
+   registry entry is erased.
 
 ## 7. CreatePointLight line contents
 
@@ -136,6 +151,29 @@ once after 3 s.
 Pass: the flagged test light appears once, registers once, and the line contains every field
 above. If the overlay bit is false, note that CS's hook was outer; this does not affect ESP
 registration.
+
+## Scene cross-check (INI, off by default)
+
+The plugin reads `[LightBleedFix] DebugSceneCrossCheck` (default `0`) from
+`<plugin>.ini` next to the DLL (for example `LightBleedFix.ini`). Set it to `1` to enable:
+
+```ini
+[LightBleedFix]
+DebugSceneCrossCheck=1
+```
+
+When enabled, the Stage 1 worker checks once per second. It reads the ShadowSceneNode lists
+at `+0x130` (count `+0x140`) and `+0x148` (count `+0x158`), resolves each BSLight's NiLight
+at `BSLight+0x48`, and compares those pointers with the registry. Only flagged scene lights
+(runtime flag/marker, or LIGH record bit 18 without the exclusion bits) are reported as
+`scene-not-registered`; unflagged scene lights are ignored. It logs:
+
+- `cross-check registered-not-in-scene ptr=...` for registered lights absent from both lists;
+- `cross-check scene-not-registered ptr=...` for flagged scene lights absent from the registry;
+
+It logs `cross-check scene node unavailable` if the scene node is null. These are Stage 1
+logging only; the check does not modify the registry or the scene. Off by default, so normal
+runs should show no cross-check lines.
 
 ## Backstop expectation
 

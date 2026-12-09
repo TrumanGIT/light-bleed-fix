@@ -1,11 +1,17 @@
 #include "Manager.h"
 
 #include <Windows.h>
+#include <string>
 #include <thread>
+#include <unordered_set>
+#include <vector>
 
 #include "Events.h"
 #include "Hooks.h"
+#include "Overlay.h"
+#include "RE/B/BSShaderManager.h"
 #include "RE/P/PlayerCharacter.h"
+#include "RE/S/ShadowSceneNode.h"
 #include "RE/T/TESObjectCELL.h"
 
 namespace Manager {
@@ -13,6 +19,107 @@ namespace {
 
 std::atomic<bool> g_running{ false };
 std::thread g_worker;
+std::int64_t g_lastCrossCheck{};
+
+std::string IniPath() {
+    char path[MAX_PATH]{};
+    HMODULE module{};
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCSTR>(&NowMs), &module)) {
+        GetModuleFileNameA(module, path, MAX_PATH);
+    }
+
+    std::string full(path);
+    const auto dot = full.rfind(".dll");
+    if (dot != std::string::npos) {
+        full.replace(dot, 4, ".ini");
+    } else {
+        full += ".ini";
+    }
+    return full;
+}
+
+bool DebugSceneCrossCheckEnabled() {
+    static const bool enabled = GetPrivateProfileIntA("LightBleedFix", "DebugSceneCrossCheck", 0, IniPath().c_str()) != 0;
+    return enabled;
+}
+
+bool IsFlaggedLigh(const RE::TESObjectLIGH* a_ligh) {
+    if (a_ligh == nullptr) {
+        return false;
+    }
+    const auto flags = a_ligh->data.flags.underlying();
+    return (flags & (1u << 18)) != 0 &&
+        (flags & ((1u << 2) | (1u << 10) | (1u << 11) | (1u << 12))) == 0;
+}
+
+void CrossCheckScene() {
+    const auto* shaderManager = &RE::BSShaderManager::State::GetSingleton();
+    RE::ShadowSceneNode* scene = shaderManager->shadowSceneNode[0];
+    if (scene == nullptr) {
+        logger::info("cross-check scene node unavailable");
+        return;
+    }
+
+    struct LightArray {
+        RE::NiPointer<RE::BSLight>* data{};
+        std::uint32_t capacity{};
+        std::uint32_t pad{};
+        std::uint32_t size{};
+        std::uint32_t tail{};
+    };
+    static_assert(sizeof(LightArray) == 0x18);
+
+    const auto* base = reinterpret_cast<const std::uint8_t*>(scene);
+    const auto* list1 = reinterpret_cast<const LightArray*>(base + 0x130);
+    const auto* list2 = reinterpret_cast<const LightArray*>(base + 0x148);
+
+    std::unordered_set<RE::NiLight*> inScene;
+    std::unordered_set<RE::NiLight*> inSceneFlagged;
+    auto collect = [&](const LightArray* list) {
+        if (list == nullptr || list->data == nullptr) {
+            return;
+        }
+        const auto count = list->size < list->capacity ? list->size : list->capacity;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            RE::BSLight* bsLight = list->data[i].get();
+            if (bsLight == nullptr) {
+                continue;
+            }
+            RE::NiLight* light = bsLight->light.get();
+            if (light == nullptr) {
+                continue;
+            }
+            inScene.insert(light);
+            const auto* overlay = LBF::GetOverlay(light);
+            if (LBF::IsRuntimeFlagged(light) ||
+                IsFlaggedLigh(RE::TESObjectLIGH::LookupByID<RE::TESObjectLIGH>(overlay->lighFormId))) {
+                inSceneFlagged.insert(light);
+            }
+        }
+    };
+    collect(list1);
+    collect(list2);
+
+    std::unordered_set<RE::NiLight*> registered;
+    g_registry.ForEach([&](RE::NiLight* light, const Entry&) {
+        if (light != nullptr) {
+            registered.insert(light);
+        }
+    });
+
+    for (RE::NiLight* light : registered) {
+        if (inScene.find(light) == inScene.end()) {
+            logger::info("cross-check registered-not-in-scene ptr={:x}",
+                reinterpret_cast<std::uintptr_t>(light));
+        }
+    }
+    for (RE::NiLight* light : inSceneFlagged) {
+        if (registered.find(light) == registered.end()) {
+            logger::info("cross-check scene-not-registered ptr={:x}",
+                reinterpret_cast<std::uintptr_t>(light));
+        }
+    }
+}
 
 } // namespace
 
@@ -183,6 +290,7 @@ void Start() {
         }
         logger::info("stage1 worker stopped thread={}", GetCurrentThreadId());
     });
+    g_worker.detach();
 }
 
 void Stop() {
@@ -219,23 +327,39 @@ void Tick() {
         }
     }
 
+    if (DebugSceneCrossCheckEnabled() && NowMs() - g_lastCrossCheck >= 1000) {
+        g_lastCrossCheck = NowMs();
+        CrossCheckScene();
+    }
+
     const auto cutoff = NowMs() - 3000;
-    g_registry.ForEach([](RE::NiLight* a_light, Entry& a_entry) {
+    struct BackstopEntry {
+        RE::NiLight* light{};
+        RE::FormID refFormID{};
+        RE::FormID cellID{};
+        std::int64_t firstSeen{};
+    };
+    std::vector<BackstopEntry> due;
+    g_registry.ForEach([&](RE::NiLight* a_light, Entry& a_entry) {
         if (!a_entry.built && a_entry.firstSeen <= cutoff && !a_entry.backstopLogged) {
             a_entry.backstopLogged = true;
-            logger::info("registered light not built after 3 s ptr={:x} ref={:08X} cell={:08X} firstSeen={} ageMs={}",
-                reinterpret_cast<std::uintptr_t>(a_light),
-                a_entry.refFormID,
-                a_entry.cellID,
-                a_entry.firstSeen,
-                NowMs() - a_entry.firstSeen);
+            due.push_back({ a_light, a_entry.refFormID, a_entry.cellID, a_entry.firstSeen });
         }
     });
+    for (const auto& entry : due) {
+        logger::info("registered light not built after 3 s ptr={:x} ref={:08X} cell={:08X} firstSeen={} ageMs={}",
+            reinterpret_cast<std::uintptr_t>(entry.light),
+            entry.refFormID,
+            entry.cellID,
+            entry.firstSeen,
+            NowMs() - entry.firstSeen);
+    }
 }
 
 void OnPostPostLoad() {
     if (!Hooks::Install()) {
-        logger::error("hook installation failed");
+        logger::error("hook installation failed; stage1 worker not started");
+        return;
     }
     Events::EnsureSinkRegistered();
     Start();
@@ -253,9 +377,6 @@ void OnPreLoadGame() {
 }
 
 void OnLoadGame() {
-    g_registry.Clear();
-    g_cellState.Reset();
-
     RE::FormID cellID{};
     bool interior{};
     if (auto* player = RE::PlayerCharacter::GetSingleton()) {
