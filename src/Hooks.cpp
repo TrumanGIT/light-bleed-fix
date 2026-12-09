@@ -98,7 +98,7 @@ std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>
         wasRegistered ? "true" : "false",
         GetCurrentThreadId(),
         Manager::g_registry.Size());
-    Manager::g_queue.Push(EventKind::Remove, light);
+    Manager::g_queue.Push(Manager::EventKind::Remove, light);
 
     if (g_removeLightTrampoline == nullptr) {
         return 0;
@@ -149,7 +149,7 @@ RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_para
             Manager::g_registry.Erase(a_light);
         }
 
-        Manager::g_queue.Push(EventKind::Add, a_light);
+        Manager::g_queue.Push(Manager::EventKind::Add, a_light);
     }
 
     return result;
@@ -208,7 +208,7 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
             Manager::g_registry.Erase(light);
         }
 
-        Manager::g_queue.Push(EventKind::Add, light);
+        Manager::g_queue.Push(Manager::EventKind::Add, light);
     }
 
     return light;
