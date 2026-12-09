@@ -131,6 +131,24 @@ bool Registry::Register(RE::NiLight* a_light, Entry&& a_entry) {
     return entries.emplace(a_light, std::move(a_entry)).second;
 }
 
+bool Registry::Upsert(RE::NiLight* a_light, Entry&& a_entry) {
+    if (a_light == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = entries.find(a_light);
+    if (it == entries.end()) {
+        entries.emplace(a_light, std::move(a_entry));
+        return false;
+    }
+    logger::info("replaced stale entry ptr={:x} oldRef={:08X} newRef={:08X}",
+        reinterpret_cast<std::uintptr_t>(a_light),
+        it->second.refFormID,
+        a_entry.refFormID);
+    it->second = std::move(a_entry);
+    return true;
+}
+
 bool Registry::Erase(RE::NiLight* a_light) {
     if (a_light == nullptr) {
         return false;
@@ -145,6 +163,15 @@ bool Registry::Contains(RE::NiLight* a_light) const {
     }
     std::lock_guard<std::mutex> lock(mutex);
     return entries.find(a_light) != entries.end();
+}
+
+RE::FormID Registry::CellID(RE::NiLight* a_light) const {
+    if (a_light == nullptr) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = entries.find(a_light);
+    return it != entries.end() ? it->second.cellID : 0;
 }
 
 std::size_t Registry::Size() const {
@@ -305,9 +332,9 @@ void Tick() {
     QueueEvent event{};
     while (g_queue.Pop(event)) {
         if (event.kind == EventKind::Add) {
-            logger::info("queue add ptr={:x} registered={}",
-                reinterpret_cast<std::uintptr_t>(event.light),
-                event.light != nullptr && g_registry.Contains(event.light));
+            if (event.light != nullptr && g_registry.Contains(event.light)) {
+                logger::info("queue add ptr={:x}", reinterpret_cast<std::uintptr_t>(event.light));
+            }
         } else if (event.kind == EventKind::Remove) {
             logger::info("queue remove ptr={:x} registered={}",
                 reinterpret_cast<std::uintptr_t>(event.light),

@@ -18,6 +18,12 @@ Hooks::CreatePointLightFn g_createPointLightTrampoline = nullptr;
 Hooks::EnableFn g_enableTrampoline = nullptr;
 Hooks::DisableFn g_disableTrampoline = nullptr;
 
+using DisableCallerFn = void (*)(void* a_this, void* a_params);
+using DisableNoWaitFn = void (*)(void* a_this, bool a_disable);
+DisableCallerFn g_disableCallerTrampoline = nullptr;
+DisableNoWaitFn g_disableNoWaitTrampoline = nullptr;
+inline thread_local bool g_inDisableHook = false;
+
 std::string ExclusionWhy(std::uint32_t a_flags, bool a_bit18) {
     std::string why;
     if (!a_bit18) {
@@ -106,8 +112,10 @@ RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_para
     if (a_light != nullptr) {
         auto* overlay = LBF::GetOverlay(a_light);
         const bool runtime = LBF::IsRuntimeFlagged(a_light);
-        logger::info("AddLight ptr={:x} ref=00000000 lighFormId={:08X} flags={:X} runtime={} thread={} arrival={} cell={:08X}",
+        logger::info("AddLight ptr={:x} bslight={:x} refcount={} ref=00000000 lighFormId={:08X} flags={:X} runtime={} thread={} arrival={} cell={:08X}",
             reinterpret_cast<std::uintptr_t>(a_light),
+            reinterpret_cast<std::uintptr_t>(result),
+            a_light->GetRefCount(),
             overlay->lighFormId,
             overlay->flags,
             runtime ? "true" : "false",
@@ -115,22 +123,30 @@ RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_para
             ArrivalText(),
             Manager::g_cellState.CellID());
 
-        if (runtime && !Manager::g_registry.Contains(a_light)) {
+        if (runtime) {
             Manager::Entry entry{};
             entry.refFormID = overlay->lighFormId;
             entry.position = a_light->world.translate;
             entry.radius = overlay->radius;
-            entry.cellID = Manager::g_cellState.CellID();
+            entry.cellID = Manager::g_registry.CellID(a_light);
             entry.firstSeen = Manager::NowMs();
             if (a_light->world.translate.x == 0.0f && a_light->world.translate.y == 0.0f && a_light->world.translate.z == 0.0f) {
                 logger::info("AddLight runtime zero position ptr={:x} thread={}",
                     reinterpret_cast<std::uintptr_t>(a_light), GetCurrentThreadId());
             }
-            const bool registered = Manager::g_registry.Register(a_light, std::move(entry));
-            logger::info("AddLight runtime registered ptr={:x} registered={} thread={}",
-                reinterpret_cast<std::uintptr_t>(a_light),
-                registered ? "true" : "false",
-                GetCurrentThreadId());
+            if (Manager::g_registry.Contains(a_light)) {
+                Manager::g_registry.Upsert(a_light, std::move(entry));
+            } else {
+                const bool registered = Manager::g_registry.Register(a_light, std::move(entry));
+                logger::info("AddLight runtime registered ptr={:x} registered={} thread={}",
+                    reinterpret_cast<std::uintptr_t>(a_light),
+                    registered ? "true" : "false",
+                    GetCurrentThreadId());
+            }
+        } else if (Manager::g_registry.Contains(a_light)) {
+            logger::info("AddLight not runtime-flagged, erasing registered ptr={:x} ref={:08X}",
+                reinterpret_cast<std::uintptr_t>(a_light), overlay->lighFormId);
+            Manager::g_registry.Erase(a_light);
         }
 
         Manager::g_queue.Push(EventKind::Add, a_light);
@@ -163,21 +179,33 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
             ArrivalText(),
             Manager::g_cellState.CellID());
 
-        if (bit18 && !excluded && !Manager::g_registry.Contains(light)) {
+        const bool flagged = bit18 && !excluded;
+        if (flagged) {
             Manager::Entry entry{};
             entry.refFormID = a_ref->GetFormID();
             entry.position = a_ref->GetPosition();
             entry.radius = static_cast<float>(a_ligh->data.radius);
-            entry.cellID = Manager::g_cellState.CellID();
+            if (auto* cell = a_ref->GetParentCell()) {
+                entry.cellID = cell->GetFormID();
+            }
             entry.firstSeen = Manager::NowMs();
-            const bool registered = Manager::g_registry.Register(light, std::move(entry));
-            logger::info("CreatePointLight registered ptr={:x} ligh={:08X} ref={:08X} thread={} registrySize={} registered={}",
+            if (Manager::g_registry.Contains(light)) {
+                Manager::g_registry.Upsert(light, std::move(entry));
+            } else {
+                const bool registered = Manager::g_registry.Register(light, std::move(entry));
+                logger::info("CreatePointLight registered ptr={:x} ligh={:08X} ref={:08X} thread={} registrySize={} registered={}",
+                    reinterpret_cast<std::uintptr_t>(light),
+                    a_ligh->GetFormID(),
+                    a_ref->GetFormID(),
+                    GetCurrentThreadId(),
+                    Manager::g_registry.Size(),
+                    registered ? "true" : "false");
+            }
+        } else if (Manager::g_registry.Contains(light)) {
+            logger::info("CreatePointLight not flagged, erasing registered ptr={:x} ref={:08X}",
                 reinterpret_cast<std::uintptr_t>(light),
-                a_ligh->GetFormID(),
-                a_ref->GetFormID(),
-                GetCurrentThreadId(),
-                Manager::g_registry.Size(),
-                registered ? "true" : "false");
+                a_ref->GetFormID());
+            Manager::g_registry.Erase(light);
         }
 
         Manager::g_queue.Push(EventKind::Add, light);
@@ -194,9 +222,51 @@ void EnableHook(RE::TESObjectREFR* a_this) {
 }
 
 void DisableHook(RE::TESObjectREFR* a_this, bool a_disable) {
+    if (g_inDisableHook) {
+        if (g_disableTrampoline != nullptr) {
+            g_disableTrampoline(a_this, a_disable);
+        }
+        return;
+    }
+    g_inDisableHook = true;
     LogStaticChange(a_this, a_disable ? "Disable" : "Enable");
     if (g_disableTrampoline != nullptr) {
         g_disableTrampoline(a_this, a_disable);
+    }
+    g_inDisableHook = false;
+}
+
+void DisableCallerHook(void* a_this, void* a_params) {
+    bool logged = false;
+    if (a_params != nullptr) {
+        const auto* params = static_cast<std::uint8_t*>(a_params);
+        const auto flags = *reinterpret_cast<const std::uint32_t*>(params + 0x44);
+        const auto extra = params[0x48];
+        if ((flags & 0x8000020) != 0 && ((extra >> 2) & 1) == 0) {
+            const auto disable = (~((flags >> 5) & 1)) & 1;
+            LogStaticChange(static_cast<RE::TESObjectREFR*>(a_this), disable ? "Disable" : "Enable");
+            logged = true;
+        }
+    }
+    if (logged) g_inDisableHook = true;
+    if (g_disableCallerTrampoline != nullptr) {
+        g_disableCallerTrampoline(a_this, a_params);
+    }
+    if (logged) g_inDisableHook = false;
+}
+
+void DisableNoWaitHook(void* a_this, bool a_disable) {
+    if (a_disable) {
+        LogStaticChange(static_cast<RE::TESObjectREFR*>(a_this), "Disable");
+        g_inDisableHook = true;
+        if (g_disableNoWaitTrampoline != nullptr) {
+            g_disableNoWaitTrampoline(a_this, a_disable);
+        }
+        g_inDisableHook = false;
+    } else {
+        if (g_disableNoWaitTrampoline != nullptr) {
+            g_disableNoWaitTrampoline(a_this, a_disable);
+        }
     }
 }
 
@@ -245,15 +315,23 @@ bool Install() {
     g_enableTrampoline = reinterpret_cast<EnableFn>(clib_utilsQTR::write_prologue_hook(kEnable, &EnableHook));
     g_disableTrampoline = reinterpret_cast<DisableFn>(clib_utilsQTR::write_prologue_hook(kDisable, &DisableHook));
 
-    const bool ok = g_removeLightTrampoline != nullptr && g_addLightTrampoline != nullptr &&
-        g_createPointLightTrampoline != nullptr && g_enableTrampoline != nullptr && g_disableTrampoline != nullptr;
+    const auto kDisableCaller = moduleBase + (0x1402DAEE0 - 0x140000000);
+    const auto kDisableNoWait = moduleBase + (0x140665EC0 - 0x140000000);
+    g_disableCallerTrampoline = reinterpret_cast<DisableCallerFn>(clib_utilsQTR::write_prologue_hook(kDisableCaller, &DisableCallerHook));
+    g_disableNoWaitTrampoline = reinterpret_cast<DisableNoWaitFn>(clib_utilsQTR::write_prologue_hook(kDisableNoWait, &DisableNoWaitHook));
 
-    logger::info("hooks installed remove={:x} add={:x} create={:x} enable={:x} disable={:x}",
+    const bool ok = g_removeLightTrampoline != nullptr && g_addLightTrampoline != nullptr &&
+        g_createPointLightTrampoline != nullptr && g_enableTrampoline != nullptr && g_disableTrampoline != nullptr &&
+        g_disableCallerTrampoline != nullptr && g_disableNoWaitTrampoline != nullptr;
+
+    logger::info("hooks installed remove={:x} add={:x} create={:x} enable={:x} disable={:x} disableCaller={:x} disableNoWait={:x}",
         reinterpret_cast<std::uintptr_t>(g_removeLightTrampoline),
         reinterpret_cast<std::uintptr_t>(g_addLightTrampoline),
         reinterpret_cast<std::uintptr_t>(g_createPointLightTrampoline),
         reinterpret_cast<std::uintptr_t>(g_enableTrampoline),
-        reinterpret_cast<std::uintptr_t>(g_disableTrampoline));
+        reinterpret_cast<std::uintptr_t>(g_disableTrampoline),
+        reinterpret_cast<std::uintptr_t>(g_disableCallerTrampoline),
+        reinterpret_cast<std::uintptr_t>(g_disableNoWaitTrampoline));
 
     if (ok) {
         installed.store(true);

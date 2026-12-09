@@ -41,10 +41,12 @@ struct Entry {
 class Registry {
 public:
     bool Register(RE::NiLight* a_light, Entry&& a_entry);
+    bool Upsert(RE::NiLight* a_light, Entry&& a_entry);
     bool Erase(RE::NiLight* a_light);
     bool Contains(RE::NiLight* a_light) const;
     std::size_t Size() const;
     void Clear();
+    RE::FormID CellID(RE::NiLight* a_light) const;
 
     template <class Fn>
     void ForEach(Fn&& a_fn) {
