@@ -55,9 +55,17 @@ bool IsFlaggedLigh(const RE::TESObjectLIGH* a_ligh) {
 void CrossCheckScene() {
     const auto* shaderManager = &RE::BSShaderManager::State::GetSingleton();
     RE::ShadowSceneNode* scene = shaderManager->shadowSceneNode[0];
+    static bool unavailable = false;
     if (scene == nullptr) {
-        logger::info("cross-check scene node unavailable");
+        if (!unavailable) {
+            logger::info("cross-check scene node unavailable");
+            unavailable = true;
+        }
         return;
+    }
+    if (unavailable) {
+        logger::info("cross-check scene node available");
+        unavailable = false;
     }
 
     struct LightArray {

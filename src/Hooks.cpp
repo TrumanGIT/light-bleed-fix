@@ -61,6 +61,15 @@ std::string ArrivalText() {
     return ms < 0 ? std::string("no cell enter") : std::to_string(ms);
 }
 
+const char* BaseTypeName(RE::TESObjectREFR* a_ref) {
+    if (a_ref == nullptr) {
+        return "null";
+    }
+    auto* base = a_ref->GetBaseObject();
+    const auto type = base != nullptr ? base->GetFormType() : RE::FormType::None;
+    return Manager::FormTypeName(type);
+}
+
 void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action) {
     if (a_ref == nullptr) {
         return;
@@ -143,10 +152,6 @@ RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_para
                     registered ? "true" : "false",
                     GetCurrentThreadId());
             }
-        } else if (Manager::g_registry.Contains(a_light)) {
-            logger::info("AddLight not runtime-flagged, erasing registered ptr={:x} ref={:08X}",
-                reinterpret_cast<std::uintptr_t>(a_light), overlay->lighFormId);
-            Manager::g_registry.Erase(a_light);
         }
 
         Manager::g_queue.Push(Manager::EventKind::Add, a_light);
@@ -237,16 +242,22 @@ void DisableHook(RE::TESObjectREFR* a_this, bool a_disable) {
 }
 
 void DisableCallerHook(void* a_this, void* a_params) {
+    const auto* ref = static_cast<RE::TESObjectREFR*>(a_this);
+    const auto* params = static_cast<const std::uint8_t*>(a_params);
+    const auto flags = params != nullptr ? *reinterpret_cast<const std::uint32_t*>(params + 0x44) : 0u;
+    const auto extra = params != nullptr ? static_cast<unsigned>(params[0x48]) : 0u;
+    logger::info("DisableCaller ref={:08X} baseType={} flags={:08X} extra={:02X} thread={}",
+        ref != nullptr ? ref->GetFormID() : 0u,
+        BaseTypeName(ref),
+        flags,
+        extra,
+        GetCurrentThreadId());
+
     bool logged = false;
-    if (a_params != nullptr) {
-        const auto* params = static_cast<std::uint8_t*>(a_params);
-        const auto flags = *reinterpret_cast<const std::uint32_t*>(params + 0x44);
-        const auto extra = params[0x48];
-        if ((flags & 0x8000020) != 0 && ((extra >> 2) & 1) == 0) {
-            const auto disable = (~((flags >> 5) & 1)) & 1;
-            LogStaticChange(static_cast<RE::TESObjectREFR*>(a_this), disable ? "Disable" : "Enable");
-            logged = true;
-        }
+    if ((flags & 0x8000020) != 0 && ((extra >> 2) & 1) == 0) {
+        const auto disable = (~((flags >> 5) & 1)) & 1;
+        LogStaticChange(ref, disable ? "Disable" : "Enable");
+        logged = true;
     }
     if (logged) g_inDisableHook = true;
     if (g_disableCallerTrampoline != nullptr) {
@@ -256,8 +267,14 @@ void DisableCallerHook(void* a_this, void* a_params) {
 }
 
 void DisableNoWaitHook(void* a_this, bool a_disable) {
+    const auto* ref = static_cast<RE::TESObjectREFR*>(a_this);
+    logger::info("DisableNoWait ref={:08X} baseType={} disable={} thread={}",
+        ref != nullptr ? ref->GetFormID() : 0u,
+        BaseTypeName(ref),
+        a_disable ? "true" : "false",
+        GetCurrentThreadId());
     if (a_disable) {
-        LogStaticChange(static_cast<RE::TESObjectREFR*>(a_this), "Disable");
+        LogStaticChange(ref, "Disable");
         g_inDisableHook = true;
         if (g_disableNoWaitTrampoline != nullptr) {
             g_disableNoWaitTrampoline(a_this, a_disable);
