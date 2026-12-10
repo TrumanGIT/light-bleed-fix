@@ -254,7 +254,7 @@ void DisableHook(RE::TESObjectREFR* a_this) {
 }
 
 void DisableCallerHook(void* a_this, void* a_params) {
-    const auto* ref = static_cast<RE::TESObjectREFR*>(a_this);
+     auto* ref = static_cast<RE::TESObjectREFR*>(a_this);
     const auto* params = static_cast<const std::uint8_t*>(a_params);
     const auto flags = params != nullptr ? *reinterpret_cast<const std::uint32_t*>(params + 0x44) : 0u;
     const auto extra = params != nullptr ? static_cast<unsigned>(params[0x48]) : 0u;
@@ -275,7 +275,7 @@ void DisableCallerHook(void* a_this, void* a_params) {
 }
 
 void DisableNoWaitHook(void* a_this, bool a_disable) {
-    const auto* ref = static_cast<RE::TESObjectREFR*>(a_this);
+     auto* ref = static_cast<RE::TESObjectREFR*>(a_this);
     logger::info("DisableNoWait ref={:08X} baseType={} disable={} thread={}",
         ref != nullptr ? ref->GetFormID() : 0u,
         BaseTypeName(ref),
