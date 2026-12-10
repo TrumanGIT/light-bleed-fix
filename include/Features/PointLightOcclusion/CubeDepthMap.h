@@ -6,22 +6,10 @@
 #include <string>
 #include <vector>
 
-#include <winrt/base.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
 
-struct ID3D11Buffer;
-struct ID3D11DepthStencilState;
-struct ID3D11DepthStencilView;
-struct ID3D11InputLayout;
-struct ID3DBlob;
-struct ID3D11PixelShader;
-struct ID3D11RasterizerState;
-struct ID3D11RenderTargetView;
-struct ID3D11SamplerState;
-struct ID3D11ShaderResourceView;
-struct ID3D11Texture2D;
-struct ID3D11VertexShader;
-struct ID3D11Device;
-struct ID3D11DeviceContext;
+#include <winrt/base.h>
 
 namespace RE { class NiLight; }
 

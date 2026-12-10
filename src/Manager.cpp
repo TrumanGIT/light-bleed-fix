@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <format>
 #include <string>
@@ -173,7 +174,11 @@ void SaveIni() {
 void LoadSettings() {
     const auto path = IniPath();
     Manager::g_featureEnabled.store(GetPrivateProfileIntA("LightBleedFix", "Enabled", 1, path.c_str()) != 0);
-    Manager::g_contrast.store(static_cast<float>(GetPrivateProfileFloatA("LightBleedFix", "Contrast", 1.0f, path.c_str())));
+    char contrastDefault[32];
+    std::snprintf(contrastDefault, sizeof(contrastDefault), "%.1f", 1.0f);
+    char contrastBuffer[32];
+    const auto copied = GetPrivateProfileStringA("LightBleedFix", "Contrast", contrastDefault, contrastBuffer, sizeof(contrastBuffer), path.c_str());
+    Manager::g_contrast.store(copied > 0 && copied < sizeof(contrastBuffer) ? std::strtof(contrastBuffer, nullptr) : 1.0f);
     const auto maxLights = static_cast<std::uint32_t>(
         GetPrivateProfileIntA("LightBleedFix", "MaxLights", 8, path.c_str()));
     const auto cubeSize = static_cast<std::uint32_t>(
@@ -202,7 +207,7 @@ void __stdcall DrawLightBleedPage() {
     std::vector<Manager::RegistryEntry> entries;
     Manager::Snapshot(entries);
 
-    if (ImGuiMCP::BeginTable("##LBFLights", 9, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+    if (ImGuiMCP::BeginTable("##LBFLights", 9, ImGuiMCP::ImGuiTableFlags_RowBg | ImGuiMCP::ImGuiTableFlags_Borders)) {
         ImGuiMCP::TableSetupColumn("FormID");
         ImGuiMCP::TableSetupColumn("Ref");
         ImGuiMCP::TableSetupColumn("Radius");
@@ -279,7 +284,7 @@ void __stdcall DrawLightBleedPage() {
                     logger::info("[LBF] ImTextureID assumption: ImGuiMCP::Image receives an ID3D11ShaderResourceView* (void*); SKSEMenuFramework.h does not establish the pointed-to type");
                     textureAssumptionLogged = true;
                 }
-                ImGuiMCP::Image(srv, ImVec2(128.0f, 128.0f));
+                ImGuiMCP::Image(srv, ImGuiMCP::ImVec2(128.0f, 128.0f));
             } else {
                 ImGuiMCP::Text("face %u: no preview", face);
             }
@@ -646,7 +651,7 @@ bool BuildOne() {
         const bool eligible = (g_cellState.Loaded1s() && a_entry.cellID == g_cellState.CellID()) ||
             (now - a_entry.firstSeen >= 3000);
         if (!eligible) return;
-        keep = a_light;
+        keep.reset(a_light);
         entry = a_entry;
         found = true;
     });
@@ -769,12 +774,12 @@ void RequestRebuild(RE::NiLight* a_light) {
 void InstallPresentHook() {
     if (g_presentInstalled.load()) return;
 
-    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-    if (renderer == nullptr) {
-        logger::error("[LBF] Present hook: renderer singleton unavailable");
+    auto* rendererData = RE::BSGraphics::Renderer::GetRendererData();
+    if (rendererData == nullptr) {
+        logger::error("[LBF] Present hook: renderer data unavailable");
         return;
     }
-    auto* swapChain = reinterpret_cast<::IDXGISwapChain*>(renderer->data.renderWindows[0].swapChain);
+    auto* swapChain = reinterpret_cast<::IDXGISwapChain*>(rendererData->renderWindows[0].swapChain);
     if (swapChain == nullptr) {
         logger::error("[LBF] Present hook: swap chain unavailable at kDataLoaded");
         return;

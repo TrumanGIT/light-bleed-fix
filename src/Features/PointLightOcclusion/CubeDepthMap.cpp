@@ -98,14 +98,17 @@ constexpr UINT kScopedCBSlots = 2;
 
 ID3D11Device* GetD3DDevice()
 {
-    return reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
+    auto* rendererData = RE::BSGraphics::Renderer::GetRendererData();
+    return rendererData != nullptr
+        ? reinterpret_cast<ID3D11Device*>(rendererData->forwarder)
+        : nullptr;
 }
 
 ID3D11DeviceContext* GetD3DContext()
 {
-    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-    return renderer != nullptr
-        ? reinterpret_cast<ID3D11DeviceContext*>(renderer->data.context)
+    auto* rendererData = RE::BSGraphics::Renderer::GetRendererData();
+    return rendererData != nullptr
+        ? reinterpret_cast<ID3D11DeviceContext*>(rendererData->context)
         : nullptr;
 }
 
@@ -340,7 +343,14 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, Manager
 				++skippedSkinned;
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
-			if (runtime.alphaProperty.get() != nullptr) {
+			bool hasAlpha = false;
+			for (const auto& property : runtime.properties) {
+				if (property.get() != nullptr && property.get()->GetType() == RE::NiProperty::Type::kAlpha) {
+					hasAlpha = true;
+					break;
+				}
+			}
+			if (hasAlpha) {
 				++skippedAlpha;
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
@@ -702,7 +712,8 @@ void CubeDepthMap::CreateLayerSRVs(std::uint32_t a_slot)
 		D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
 		viewDesc.Format = DXGI_FORMAT_R32_FLOAT;
 		viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-		viewDesc.Texture2DArray.MipSlice = 0;
+		viewDesc.Texture2DArray.MostDetailedMip = 0;
+		viewDesc.Texture2DArray.MipLevels = 1;
 		viewDesc.Texture2DArray.FirstArraySlice = a_slot * kCubeFaces + face;
 		viewDesc.Texture2DArray.ArraySize = 1;
 		if (FAILED(device->CreateShaderResourceView(cubeTexture.get(), &viewDesc,
@@ -801,7 +812,8 @@ bool CubeDepthMap::RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightP
 		for (const auto& shape : a_shapes) {
 			UINT stride = sizeof(DirectX::SimpleMath::Vector3);
 			UINT offset = 0;
-			context->IASetVertexBuffers(0, 1, shape.vertexBuffer.address_of(), &stride, &offset);
+			ID3D11Buffer* vb = shape.vertexBuffer.get();
+			context->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
 			context->IASetIndexBuffer(shape.indexBuffer.get(), DXGI_FORMAT_R16_UINT, 0);
 			context->DrawIndexed(shape.indexCount, 0, 0);
 		}
