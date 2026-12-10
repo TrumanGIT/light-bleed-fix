@@ -64,9 +64,7 @@ bool IsFlaggedLigh(const RE::TESObjectLIGH* a_ligh) {
     if (a_ligh == nullptr) {
         return false;
     }
-    const auto flags = a_ligh->data.flags.underlying();
-    return (flags & (1u << 18)) != 0 &&
-        (flags & ((1u << 2) | (1u << 10) | (1u << 11) | (1u << 12))) == 0;
+    return LBF::IsLighFlagged(a_ligh->data.flags.underlying());
 }
 
 void CrossCheckScene() {
@@ -724,6 +722,26 @@ bool Registry::RequestRebuild(RE::NiLight* a_light) {
         return true;
     }
 
+bool Registry::MarkDirty(RE::NiLight* a_light) {
+        if (a_light == nullptr) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = entries.find(a_light);
+        if (it == entries.end()) {
+            return false;
+        }
+        Entry& entry = it->second;
+        // keep slot + built cube; the rebuild re-renders into the same slot
+        DropPendingForLightLocked(a_light, "dirty");
+        entry.state = BuildState::Pending;
+        entry.nextBuildAttempt = 0;
+        entry.lastDirtyFrame = g_frameCounter.load();
+        entry.lastDirtyTime = NowSeconds();
+        entry.stateSince = NowMs();
+        return true;
+    }
+
 void Registry::DropPendingForLightLocked(RE::NiLight* a_light, const char* a_reason) {
     auto bit = pending.find(a_light);
     if (bit == pending.end()) {
@@ -854,6 +872,36 @@ std::size_t CountWithin(const RE::NiPoint3& a_position, float a_radius) {
         }
     });
     return count;
+}
+
+void MarkNearbyDirty(RE::TESObjectREFR* a_ref) {
+    if (a_ref == nullptr) {
+        return;
+    }
+    const auto pos = a_ref->GetPosition();
+    float bound = 1000.0f;  // fallback when 3D isn't loaded yet (Enable)
+    if (auto* node = a_ref->Get3D()) {
+        bound = (std::max)(node->worldBound.radius, 64.0f);
+    }
+
+    // collect first, mark after: the registry mutex is non-recursive
+    std::vector<RE::NiLight*> hits;
+    g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
+        const float reach = a_entry.radius + bound;
+        const auto dx = a_entry.position.x - pos.x;
+        const auto dy = a_entry.position.y - pos.y;
+        const auto dz = a_entry.position.z - pos.z;
+        if (dx * dx + dy * dy + dz * dz <= reach * reach) {
+            hits.push_back(a_light);
+        }
+    });
+
+    for (auto* light : hits) {
+        g_registry.MarkDirty(light);
+    }
+    if (!hits.empty()) {
+        logger::info("static change ref={:08X} bound={:.0f} marked={}", a_ref->GetFormID(), bound, hits.size());
+    }
 }
 
 const char* FormTypeName(RE::FormType a_type) {

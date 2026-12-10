@@ -93,6 +93,7 @@ public:
     std::size_t Size() const;
     void Clear();
     RE::FormID CellID(RE::NiLight* a_light) const;
+    bool MarkDirty(RE::NiLight* a_light);
 
     bool RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, PendingJob& a_job);
     bool MarkSettling(RE::NiLight* a_light, std::uint32_t a_generation);
@@ -174,6 +175,7 @@ void OnPreLoadGame();
 void OnLoadGame();
 
 std::size_t CountWithin(const RE::NiPoint3& a_position, float a_radius);
+void MarkNearbyDirty(RE::TESObjectREFR* a_ref);
 const char* FormTypeName(RE::FormType a_type);
 
 struct RegistryEntry {

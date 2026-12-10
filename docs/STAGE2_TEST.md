@@ -10,7 +10,7 @@ The agent did not build or run anything. Build and run on Windows as usual.
 ## Setup
 
 - Plugin `lightbleedfixtestcell.esp` active; run `coc dlc2rrholdingcell` from the main menu.
-- Test light: flag `1 << 18`, between 3 solid walls and 1 holey wall (`ApoParWall01`, +X side).
+- Test light: flag `1 << 15`, between 3 solid walls and 1 holey wall (`ApoParWall01`, +X side).
 - `LightBleedFix.ini` next to the DLL (the build copies it there when `SKYRIM_MODS_FOLDER` is set):
 
   ```ini

@@ -32,13 +32,14 @@ struct ScopedDisableGuard {
     bool& flag;
 };
 
-std::string ExclusionWhy(std::uint32_t a_flags, bool a_bit18) {
+std::string ExclusionWhy(std::uint32_t a_flags, bool a_bleedFlag) {
     std::string why;
-    if (!a_bit18) {
-        why += "bit18 clear";
+    if (!a_bleedFlag) {
+        why += "bit15 clear";
     }
 
-    const auto exclusions = a_flags & ((1u << 2) | (1u << 10) | (1u << 11) | (1u << 12));
+    const auto exclusions = a_flags & LBF::kLighExcludeMask;
+
     if (exclusions != 0) {
         if (!why.empty()) {
             why += "; ";
@@ -88,6 +89,8 @@ void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action, const char*
     if (type != RE::FormType::Static) {
         return;
     }
+
+    Manager::MarkNearbyDirty(a_ref);
 
     const auto count = Manager::CountWithin(a_ref->GetPosition(), 1000.0f);
     if (count == 0) {
@@ -174,24 +177,18 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
 
     if (a_ligh != nullptr && a_ref != nullptr && light != nullptr) {
         const auto flags = a_ligh->data.flags.underlying();
-        const bool bit18 = (flags & (1u << 18)) != 0;
-        const bool excluded = (flags & ((1u << 2) | (1u << 10) | (1u << 11) | (1u << 12))) != 0;
-        const auto why = ExclusionWhy(flags, bit18);
+        const bool bleedFlag = (flags & LBF::kLighBleedFixFlag) != 0;
+        const bool excluded = (flags & LBF::kLighExcludeMask) != 0;
+        const auto why = ExclusionWhy(flags, bleedFlag);
         const bool overlayInit = LBF::IsOverlayInitialised(light);
 
-        logger::info("CreatePointLight ligh={:08X} ref={:08X} flags={:X} bit18={} excluded={} why={} thread={} overlayInit={} arrival={} cell={:08X}",
-            a_ligh->GetFormID(),
-            a_ref->GetFormID(),
-            flags,
-            bit18 ? "true" : "false",
-            excluded ? "true" : "false",
-            why,
-            GetCurrentThreadId(),
-            overlayInit ? "true" : "false",
-            ArrivalText(),
-            Manager::g_cellState.CellID());
+        logger::info(
+            "CreatePointLight ligh={:08X} ref={:08X} flags={:X} bit15={} excluded={} why={} thread={} overlayInit={} "
+            "arrival={} cell={:08X}",
+            a_ligh->GetFormID(), a_ref->GetFormID(), flags, bleedFlag ? "true" : "false", excluded ? "true" : "false",
+            why, GetCurrentThreadId(), overlayInit ? "true" : "false", ArrivalText(), Manager::g_cellState.CellID());
 
-        const bool flagged = bit18 && !excluded;
+        const bool flagged = bleedFlag && !excluded;
         if (flagged) {
             Manager::Entry entry{};
             entry.refFormID = a_ref->GetFormID();
