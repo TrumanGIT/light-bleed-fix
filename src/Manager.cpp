@@ -13,6 +13,7 @@
 #include "SKSEMenuFramework.h"
 #include "SKSE/API.h"
 #include "clibqtrutils/hooks.h"
+#include <CLibUtilsQTR/Tasker.hpp>
 #include "RE/B/BSShaderManager.h"
 #include "RE/P/PlayerCharacter.h"
 #include "RE/R/Renderer.h"
@@ -24,7 +25,6 @@
 #include <cstdlib>
 #include <exception>
 #include <format>
-#include <string>
 #include <utility>
 
 namespace Manager {
@@ -108,8 +108,8 @@ void CrossCheckScene() {
             }
         }
     };
+
     collect(runtime.activeLights);
-    collect(runtime.unk148);
 
     std::unordered_set<RE::NiLight*> registered;
     g_registry.ForEach([&](RE::NiLight* light, const Entry&) {
