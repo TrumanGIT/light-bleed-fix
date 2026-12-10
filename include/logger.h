@@ -16,6 +16,9 @@ static void SetupLog() {
     spdlog::set_level(spdlog::level::info);
     spdlog::flush_on(spdlog::level::info);
 #endif
+#ifdef GIT_HASH
+    logger::info("LightBleedFix build={} {} {}", GIT_HASH, __DATE__, __TIME__);
+#endif
     logger::info("Name of the plugin is {}.", pluginName);
     logger::info("Version of the plugin is {}.", SKSE::PluginDeclaration::GetSingleton()->GetVersion());
 }

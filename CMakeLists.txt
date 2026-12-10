@@ -90,6 +90,17 @@ target_link_libraries(${PROJECT_NAME} PRIVATE ${DETOURS_LIBRARY} Microsoft::Dire
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE IS_HOST_PLUGIN)
 
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    OUTPUT_VARIABLE GIT_HASH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(NOT GIT_HASH)
+    set(GIT_HASH "unknown")
+endif()
+target_compile_definitions(${PROJECT_NAME} PRIVATE GIT_HASH="${GIT_HASH}")
+
 set(wildlander_output false)
 set(steam_owrt_output false)
 set(steam_mods_output true)

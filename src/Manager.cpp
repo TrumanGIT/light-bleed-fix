@@ -152,6 +152,7 @@ PresentFn g_presentOriginal = nullptr;
 std::atomic<bool> g_presentInstalled{ false };
 std::atomic<bool> g_presentThreadBad{ false };
 std::atomic<int> g_presentCalls{ 0 };
+std::atomic<std::uint32_t> g_presentTid{ 0 };
 std::uint64_t g_lastUIFrames = 0;
 int g_uiStalled = 0;
 bool t_inFrameTick = false;
@@ -309,6 +310,7 @@ void __stdcall DrawLightBleedPage() {
 
 HRESULT __stdcall PresentHook(::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a_flags) {
     const auto tid = GetCurrentThreadId();
+    g_presentTid.store(tid);
     const auto call = g_presentCalls.fetch_add(1) + 1;
     if (call <= 3) {
         logger::info("[LBF] Present call={} thread={}", call, tid);
@@ -1034,7 +1036,18 @@ bool RenderCollected() {
             continue;
         }
 
-        const auto slot = g_cubeDepthMap.AcquireSlot(light);
+        const auto drawTid = static_cast<std::uint32_t>(GetCurrentThreadId());
+        const auto presentTid = g_presentTid.load();
+        if (presentTid != 0 && drawTid != presentTid) {
+            logger::error("[LBF] cube: render on non-present thread drawTid={} presentTid={}",
+                drawTid, presentTid);
+            g_registry.Fail(light, generation, NowMs() + 1000, "offThread");
+            continue;
+        }
+        logger::info("cube draw ptr={:x} tid={} presentTid={}",
+            reinterpret_cast<std::uintptr_t>(light), drawTid, presentTid);
+
+        const auto slot = g_cubeDepthMap.AcquireSlot(light, job.entry.generation);
         auto outcome = g_cubeDepthMap.Render(light, job.entry, job.shapes, slot);
         if (!outcome.success) {
             g_cubeDepthMap.ReleaseSlot(light);
@@ -1051,13 +1064,13 @@ bool RenderCollected() {
 
         logger::info("cube built ptr={:x} ref={:08X} slot={} pos=({},{},{}) radius={} shapesCollected={} "
             "skipped(notTri={} outside={} noRenderer={} skinned={} alpha={} tooManyIndices={} noRawData={}) "
-            "halfPrec={} tris={} collectMs={} renderMs={} gameTid={} renderTid={} ms={}",
+            "halfPrec={} tris={} collectMs={} renderMs={} collectTid={} drawTid={} presentTid={} ms={}",
             reinterpret_cast<std::uintptr_t>(light), job.entry.refFormID, outcome.slot,
             job.entry.position.x, job.entry.position.y, job.entry.position.z, job.builtRadius,
             job.shapesCount, job.skippedNotTri, job.skippedOutside, job.skippedNoRenderer,
             job.skippedSkinned, job.skippedAlpha, job.skippedTooManyIndices, job.skippedNoRawData,
-            job.halfPrec, outcome.tris, job.collectMs, outcome.ms, job.collectTid,
-            static_cast<std::uint32_t>(GetCurrentThreadId()), job.collectMs + outcome.ms);
+            job.halfPrec, outcome.tris, job.collectMs, outcome.ms, job.collectTid, drawTid, presentTid,
+            job.collectMs + outcome.ms);
         return true;
     }
     return false;

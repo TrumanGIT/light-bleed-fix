@@ -9,6 +9,7 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -231,6 +233,77 @@ private:
 	UINT indexOffset = 0;
 	D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 };
+
+} // namespace
+
+namespace {
+
+struct FailureLogState
+{
+    std::uint64_t light = 0;
+    std::uint32_t generation = 0;
+    std::int64_t lastLog = 0;
+    std::uint32_t failures = 0;
+};
+
+std::mutex& FailureLogMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_map<std::uint64_t, FailureLogState>& FailureLogs()
+{
+    static std::unordered_map<std::uint64_t, FailureLogState> logs;
+    return logs;
+}
+
+// Logs at most once per backoff step (1/2/4/8/16/30 s) per light and generation.
+template <typename a_logFn>
+void LogThrottled(RE::NiLight* a_light, std::uint32_t a_generation, a_logFn&& a_log)
+{
+    static constexpr std::int64_t kBackoffMs[] = { 1000, 2000, 4000, 8000, 16000, 30000 };
+    const auto key = reinterpret_cast<std::uintptr_t>(a_light);
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::lock_guard<std::mutex> lock(FailureLogMutex());
+    auto& state = FailureLogs()[key];
+    if (state.light != key || state.generation != a_generation) {
+        state.light = key;
+        state.generation = a_generation;
+        state.failures = 0;
+        state.lastLog = 0;
+    }
+    if (state.failures == 0) {
+        a_log();
+        state.failures = 1;
+        state.lastLog = now;
+        return;
+    }
+    const auto index = std::min<std::size_t>(state.failures - 1, std::size(kBackoffMs) - 1);
+    if (now - state.lastLog >= kBackoffMs[index]) {
+        a_log();
+        state.failures++;
+        state.lastLog = now;
+    }
+}
+
+void ForgetFailure(RE::NiLight* a_light, std::uint32_t a_generation)
+{
+    std::lock_guard<std::mutex> lock(FailureLogMutex());
+    const auto key = reinterpret_cast<std::uintptr_t>(a_light);
+    auto& logs = FailureLogs();
+    const auto it = logs.find(key);
+    if (it != logs.end() && it->second.generation == a_generation) {
+        logs.erase(it);
+    }
+}
+
+void ForgetFailures(RE::NiLight* a_light)
+{
+    std::lock_guard<std::mutex> lock(FailureLogMutex());
+    FailureLogs().erase(reinterpret_cast<std::uintptr_t>(a_light));
+}
 
 } // namespace
 
@@ -467,11 +540,14 @@ CubeDepthMap::RenderOutcome CubeDepthMap::Render(RE::NiLight* a_light, const Man
         vertexData.pSysMem = geometry.positions.data();
         vertexData.SysMemPitch = vertexBufferDesc.ByteWidth;
         if (FAILED(device->CreateBuffer(&vertexBufferDesc, &vertexData, shape.vertexBuffer.put()))) {
-            logger::error("[LBF] cube: vertex buffer creation failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
-            Manager::g_failed.store(true);
-            ReleaseSlot(a_light);
-            return outcome;
-        }
+			LogThrottled(a_light, a_entry.generation, [&] {
+				logger::error("[LBF] cube: vertex buffer creation failed ptr={:x}",
+					reinterpret_cast<std::uintptr_t>(a_light));
+			});
+			Manager::g_failed.store(true);
+			ReleaseSlot(a_light);
+			return outcome;
+		}
 
         D3D11_BUFFER_DESC indexBufferDesc{};
         indexBufferDesc.Usage = D3D11_USAGE_DEFAULT;
@@ -481,12 +557,15 @@ CubeDepthMap::RenderOutcome CubeDepthMap::Render(RE::NiLight* a_light, const Man
         indexData.pSysMem = const_cast<std::uint16_t*>(geometry.indices.data());
         indexData.SysMemPitch = indexBufferDesc.ByteWidth;
         if (FAILED(device->CreateBuffer(&indexBufferDesc, &indexData, shape.indexBuffer.put()))) {
-            logger::error("[LBF] cube: index buffer creation failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
-            Manager::g_failed.store(true);
-            shape.vertexBuffer = nullptr;
-            ReleaseSlot(a_light);
-            return outcome;
-        }
+			LogThrottled(a_light, a_entry.generation, [&] {
+				logger::error("[LBF] cube: index buffer creation failed ptr={:x}",
+					reinterpret_cast<std::uintptr_t>(a_light));
+			});
+			Manager::g_failed.store(true);
+			shape.vertexBuffer = nullptr;
+			ReleaseSlot(a_light);
+			return outcome;
+		}
 
         shape.indexCount = indexCount;
         temp.push_back(std::move(shape));
@@ -500,17 +579,20 @@ CubeDepthMap::RenderOutcome CubeDepthMap::Render(RE::NiLight* a_light, const Man
     outcome.slot = a_slot;
 
     if (!RenderCube(a_slot, a_light->world.translate, radius, temp)) {
-        logger::error("[LBF] cube: render failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
-        Manager::g_failed.store(true);
-        ReleaseSlot(a_light);
-        return outcome;
-    }
+		LogThrottled(a_light, a_entry.generation, [&] {
+			logger::error("[LBF] cube: render failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
+		});
+		Manager::g_failed.store(true);
+		ReleaseSlot(a_light);
+		return outcome;
+	}
 
     outcome.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start).count();
-    outcome.success = true;
-    MarkPreviewsDirty();
-    return outcome;
+		std::chrono::steady_clock::now() - start).count();
+	outcome.success = true;
+	ForgetFailure(a_light, a_entry.generation);
+	MarkPreviewsDirty();
+	return outcome;
 }
 
 bool CubeDepthMap::EnsureResources()
@@ -580,13 +662,21 @@ bool CubeDepthMap::CompileShader(const std::string& a_path, const char* a_entry,
 		logger::error("[LBF] cube: shader not found: {}", a_path);
 		return false;
 	}
-	const std::string source{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
-	in.close();
+	std::string source{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+		in.close();
 
-	ID3DBlob* code = nullptr;
-	ID3DBlob* errors = nullptr;
-	const HRESULT hr = D3DCompile(source.c_str(), source.size(), nullptr, nullptr, nullptr, a_entry, a_profile,
-		D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+		if (source.size() >= 3 && source.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+			source.erase(0, 3);
+		} else if (source.size() >= 2 &&
+			(source.compare(0, 2, "\xFF\xFE") == 0 || source.compare(0, 2, "\xFE\xFF") == 0)) {
+			logger::error("[LBF] cube: shader is UTF-16, expected UTF-8: {}", a_path);
+			return false;
+		}
+
+		ID3DBlob* code = nullptr;
+		ID3DBlob* errors = nullptr;
+		const HRESULT hr = D3DCompile(source.c_str(), source.size(), "CubeDepthMap.hlsl", nullptr, nullptr, a_entry, a_profile,
+			D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
 	if (FAILED(hr)) {
 		logger::error("[LBF] cube: shader compile failed {} ({}): {}", a_entry, a_profile,
 			errors != nullptr ? static_cast<const char*>(errors->GetBufferPointer()) : "unknown");
@@ -719,7 +809,7 @@ void CubeDepthMap::CreateCubeResources()
 	}
 }
 
-void CubeDepthMap::CreateLayerSRVs(std::uint32_t a_slot)
+void CubeDepthMap::CreateLayerSRVs(RE::NiLight* a_light, std::uint32_t a_slot, std::uint32_t a_generation)
 {
 	auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 	if (renderer == nullptr) return;
@@ -734,28 +824,32 @@ void CubeDepthMap::CreateLayerSRVs(std::uint32_t a_slot)
 		viewDesc.Texture2DArray.MipLevels = 1;
 		viewDesc.Texture2DArray.FirstArraySlice = a_slot * kCubeFaces + face;
 		viewDesc.Texture2DArray.ArraySize = 1;
-		if (FAILED(device->CreateShaderResourceView(cubeTexture.get(), &viewDesc,
-			slotSRVs[a_slot][face].put()))) {
-			logger::error("[LBF] cube: could not create layer SRV slot={} face={}", a_slot, face);
+		const HRESULT hr = device->CreateShaderResourceView(cubeTexture.get(), &viewDesc,
+			slotSRVs[a_slot][face].put());
+		if (FAILED(hr)) {
+			LogThrottled(a_light, a_generation, [&] {
+				logger::error("[LBF] cube: layer SRV slot={} face={} hr={:#010x}",
+					a_slot, face, static_cast<unsigned int>(hr));
+			});
 		}
 	}
 }
 
-std::uint32_t CubeDepthMap::AcquireSlot(RE::NiLight* a_light)
+std::uint32_t CubeDepthMap::AcquireSlot(RE::NiLight* a_light, std::uint32_t a_generation)
 {
-    const std::lock_guard<std::mutex> lock(slotMutex);
-    for (std::uint32_t slot = 0; slot < maxLights; ++slot) {
-        if (slotOwner[slot] == nullptr) {
-            slotOwner[slot] = a_light;
-            CreateLayerSRVs(slot);
-            return slot;
-        }
-        if (slotOwner[slot] == a_light) {
-            CreateLayerSRVs(slot);
-            return slot;
-        }
-    }
-    return kNoSlot;
+	const std::lock_guard<std::mutex> lock(slotMutex);
+	for (std::uint32_t slot = 0; slot < maxLights; ++slot) {
+		if (slotOwner[slot] == nullptr) {
+			slotOwner[slot] = a_light;
+			CreateLayerSRVs(a_light, slot, a_generation);
+			return slot;
+		}
+		if (slotOwner[slot] == a_light) {
+			CreateLayerSRVs(a_light, slot, a_generation);
+			return slot;
+		}
+	}
+	return kNoSlot;
 }
 
 bool CubeDepthMap::HasFreeSlot()
@@ -778,6 +872,7 @@ void CubeDepthMap::ReleaseSlot(RE::NiLight* a_light)
 			for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
 				slotSRVs[slot][face] = nullptr;
 			}
+			ForgetFailures(a_light);
 		}
 	}
 }

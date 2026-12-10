@@ -60,7 +60,7 @@ public:
     void UpdatePreviews(bool a_uiOpen, RE::NiLight* a_selected, float a_contrast);
     void ReleasePreviews();
     void ReleaseSlot(RE::NiLight* a_light);
-    std::uint32_t AcquireSlot(RE::NiLight* a_light);
+    std::uint32_t AcquireSlot(RE::NiLight* a_light, std::uint32_t a_generation);
     bool HasFreeSlot();
     void TickPendingPreviewRelease();
     ID3D11ShaderResourceView* GetPreviewSRV(std::uint32_t a_face) const;
@@ -82,7 +82,7 @@ private:
     bool CompileShader(const std::string& a_path, const char* a_entry, const char* a_profile, ID3D11Device* a_device,
         ID3D11VertexShader** a_vertexShader, ID3D11PixelShader** a_pixelShader, ID3DBlob** a_blob = nullptr);
     void CreateCubeResources();
-    void CreateLayerSRVs(std::uint32_t a_slot);
+    void CreateLayerSRVs(RE::NiLight* a_light, std::uint32_t a_slot, std::uint32_t a_generation);
     void MarkPreviewsDirty() { previewValid = false; }
 
     bool RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightPosition, float a_radius,
