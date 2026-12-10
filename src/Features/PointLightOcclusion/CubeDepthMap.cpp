@@ -869,6 +869,32 @@ void CubeDepthMap::NotifySetupGeometry() {
     ++setupGeometryCalls;
 }
 
+void CubeDepthMap::RefreshOccluders() {
+    if (frameId == lastRefreshFrameId) {
+        return;
+    }
+    lastRefreshFrameId = frameId;
+
+    std::array<OccluderLight, kMaxOccluders> refreshed{};
+    // The registry mutex is held for the scan; dereference light only inside it.
+    g_registry.ForEach([&](RE::NiLight* a_light, const Manager::Entry& a_entry) {
+        if (a_light == nullptr || !a_entry.built || !a_entry.hasSlot) {
+            return;
+        }
+        if (a_entry.cubeSlot >= kMaxOccluders) {
+            return;
+        }
+        // PositionWS is live; Radius/Slot stay from the built entry.
+        const RE::NiPoint3 position = a_light->world.translate;
+        refreshed[a_entry.cubeSlot] = { position.x, position.y, position.z, a_entry.builtRadius,
+            a_entry.cubeSlot, 1u, {0.0f, 0.0f} };
+    });
+
+    std::memcpy(occluders, refreshed.data(), sizeof(occluders));
+    UploadOccluders();
+    ++occluderRefreshes;
+}
+
 void CubeDepthMap::BindForLighting() {
     if (!initialized || !Manager::g_featureEnabled.load()) return;
 
@@ -897,16 +923,18 @@ void CubeDepthMap::TickCounters(bool a_debugEnabled) {
     if (!a_debugEnabled) {
         setupGeometryCalls = 0;
         actualBinds = 0;
+        occluderRefreshes = 0;
         return;
     }
 
     const auto now = std::chrono::steady_clock::now();
     if (now - lastCounterLog < std::chrono::seconds(1)) return;
 
-    logger::info("[LBF] counters/s setupGeometry={} binds={} frame={} boundFrame={} dirty={}",
-        setupGeometryCalls, actualBinds, frameId, boundFrameId, bindDirty ? 1u : 0u);
+    logger::info("[LBF] counters/s setupGeometry={} binds={} frame={} boundFrame={} dirty={} occluderRefreshes={}",
+        setupGeometryCalls, actualBinds, frameId, boundFrameId, bindDirty ? 1u : 0u, occluderRefreshes);
     setupGeometryCalls = 0;
     actualBinds = 0;
+    occluderRefreshes = 0;
     lastCounterLog = now;
 }
 

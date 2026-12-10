@@ -83,6 +83,7 @@ public:
     void BindForLighting();
     void AdvanceFrame();
     void NotifySetupGeometry();
+    void RefreshOccluders();
     void TickCounters(bool a_debugEnabled);
 
 private:
@@ -150,8 +151,10 @@ private:
     // ponytail: render-thread-only; make atomic if a worker ever touches these.
     std::uint64_t frameId{ 0 };
     std::uint64_t boundFrameId{ 0 };
+    std::uint64_t lastRefreshFrameId{ ~0ULL };
     bool bindDirty{ true };
     std::uint64_t setupGeometryCalls{ 0 };
     std::uint64_t actualBinds{ 0 };
+    std::uint64_t occluderRefreshes{ 0 };
     std::chrono::steady_clock::time_point lastCounterLog{ std::chrono::steady_clock::now() };
 };

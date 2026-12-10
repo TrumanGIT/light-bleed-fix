@@ -19,12 +19,14 @@ namespace LightBleedFix
 
 	static const uint MaxLights = 8;
 	static const float Bias = 0.01;        // in dist/radius units
-	static const float MatchDistSq = 4.0;  // 2 game units
+	static const float MatchDistSq = 0.0625;  // 0.25 game units
 
 	// lightPos and pixelPos are camera-relative (same space as light.positionWS / input.WorldPosition)
 	float GetVisibility(float3 lightPos, float3 pixelPos, SamplerState samp)
 	{
 		float3 lightWS = lightPos + FrameBuffer::CameraPosAdjust.xyz;
+		uint best = 0xFFFFFFFFu;
+		float bestSq = MatchDistSq;
 
 		[loop] for (uint i = 0; i < MaxLights; i++) {
 			OccluderLight o = Lights[i];
@@ -32,15 +34,22 @@ namespace LightBleedFix
 				continue;
 
 			float3 d = lightWS - o.PositionWS;
-			if (dot(d, d) > MatchDistSq)
+			float distSq = dot(d, d);
+			if (distSq > MatchDistSq)
 				continue;
-
-			float3 toPixel = pixelPos - lightPos;
-			float dist = length(toPixel) / o.Radius;
-			float stored = CubeDepth.SampleLevel(samp, float4(toPixel, (float)o.Slot), 0);
-			return (dist - Bias <= stored) ? 1.0 : 0.0;
+			if (best == 0xFFFFFFFFu || distSq < bestSq) {
+				bestSq = distSq;
+				best = i;
+			}
 		}
-		return 1.0;
+		if (best == 0xFFFFFFFFu)
+			return 1.0;
+
+		OccluderLight o = Lights[best];
+		float3 toPixel = pixelPos - lightPos;
+		float dist = length(toPixel) / o.Radius;
+		float stored = CubeDepth.SampleLevel(samp, float4(toPixel, (float)o.Slot), 0);
+		return (dist - Bias <= stored) ? 1.0 : 0.0;
 	}
 }
 

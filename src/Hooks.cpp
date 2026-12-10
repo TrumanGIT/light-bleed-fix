@@ -312,6 +312,7 @@ bool PlayerCharacter_Update::Install()
 void BSLightingShader_SetupGeometry::thunk(RE::BSShader* a_this, RE::BSRenderPass* a_pass, std::uint32_t a_flags) {
     Manager::g_cubeDepthMap.NotifySetupGeometry();
     func(a_this, a_pass, a_flags);
+    Manager::g_cubeDepthMap.RefreshOccluders();
     Manager::g_cubeDepthMap.BindForLighting();
 }
 
