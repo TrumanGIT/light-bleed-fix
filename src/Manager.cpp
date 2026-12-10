@@ -314,15 +314,6 @@ HRESULT __stdcall PresentHook(::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a
         logger::info("[LBF] Present call={} thread={}", call, tid);
     }
 
-    if (Manager::g_mainThreadId.load() != 0 && tid != g_mainThreadId.load()) {
-        if (!g_presentThreadBad.exchange(true)) {
-            logger::error("[LBF] Present thread {} != main thread {}; disabling scene work", tid,
-                Manager::g_mainThreadId.load());
-        }
-        Manager::g_failed.store(true);
-        return g_presentOriginal != nullptr ? g_presentOriginal(a_swapChain, a_sync, a_flags) : S_OK;
-    }
-
     try {
         Manager::FrameTick();
     } catch (const std::exception& e) {
@@ -479,7 +470,7 @@ bool Registry::RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, 
     a_job = pending[a_light][a_generation];
 
     entry.state = EntryState::Requested;
-    entry.stateSince = a_job.stateSince;
+    entry.stateSince = a_job.entry.stateSince;
     entry.built = false;
     entry.hasSlot = false;
     entry.collectStaleLogged = false;
@@ -611,7 +602,7 @@ bool Registry::MarkBuilt(RE::NiLight* a_light, std::uint32_t a_generation, const
     entry.hasSlot = true;
     entry.built = true;
     entry.rebuildRequested = false;
-    entry.builtPosition = a_job.position;
+    entry.builtPosition = a_job.entry.position;
     entry.builtRadius = a_job.builtRadius;
     entry.builtMs = a_job.collectMs + a_outcome.ms;
     entry.shapes = a_job.shapesCount;
@@ -1001,24 +992,25 @@ void RunCollect(PendingJob a_job) {
 
 bool SubmitCollectDue() {
     const auto now = NowMs();
-    bool submitted = false;
+    std::vector<std::pair<RE::NiLight*, std::uint32_t>> due;
     g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
-        if (submitted) return;
-        if (a_entry.state == EntryState::Built || a_entry.state == EntryState::Requested
-            || a_entry.state == EntryState::Collected) return;
+        if (a_entry.state == EntryState::Built || a_entry.state == EntryState::Requested ||
+            a_entry.state == EntryState::Collected)
+            return;
         if (now < a_entry.nextBuildAttempt) return;
-        if (!((g_cellState.Loaded1s() && a_entry.cellID == g_cellState.CellID())
-            || (now - a_entry.firstSeen >= 3000))) return;
-
-        PendingJob job{};
-                if (g_registry.RequestCollect(a_light, a_entry.generation, job)) {
-                    submitted = true;
-                    SKSE::GetTaskInterface()->AddTask([job = std::move(job)]() mutable { RunCollect(std::move(job)); });
-                }
+        if (!((g_cellState.Loaded1s() && a_entry.cellID == g_cellState.CellID()) || (now - a_entry.firstSeen >= 3000)))
+            return;
+        due.emplace_back(a_light, a_entry.generation);
     });
-    return submitted;
+    for (const auto& [light, generation] : due) {
+        PendingJob job{};
+        if (g_registry.RequestCollect(light, generation, job)) {
+            SKSE::GetTaskInterface()->AddTask([job = std::move(job)]() mutable { RunCollect(std::move(job)); });
+            return true;
+        }
+    }
+    return false;
 }
-
 bool RenderCollected() {
     std::vector<std::pair<RE::NiLight*, std::uint32_t>> candidates;
     g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
@@ -1026,7 +1018,7 @@ bool RenderCollected() {
             candidates.emplace_back(a_light, a_entry.generation);
         }
     });
-
+     
     for (const auto& [light, generation] : candidates) {
         if (!g_cubeDepthMap.HasFreeSlot()) {
             g_registry.Fail(light, generation, NowMs() + 1000, "slotsFull");
@@ -1069,7 +1061,7 @@ bool RenderCollected() {
         return true;
     }
     return false;
-}}
+}
 
 } // namespace
 
@@ -1190,15 +1182,14 @@ void NoteMainThread() {
 void RegisterPage() {
     static bool registered = false;
     if (registered) return;
-
-    using AddSectionItemFn = SKSEMenuFramework::Model::AddSectionItemFunction;
-    auto add = SKSEMenuFramework::Model::Internal::GetFunction<AddSectionItemFn>("AddSectionItem");
-    if (add == nullptr) return;
-
-    std::string path = std::string(SKSEMenuFramework::Model::Internal::key) + "/Light Bleed Fix";
-    add(path.c_str(), &DrawLightBleedPage);
+    if (!SKSEMenuFramework::IsInstalled()) {
+        logger::warn("[LBF] SKSE Menu Framework not installed; no menu page");
+        return;
+    }
+    SKSEMenuFramework::SetSection("Light Bleed Fix");
+    SKSEMenuFramework::AddSectionItem("Settings", DrawLightBleedPage);
     registered = true;
-    logger::info("[LBF] Light Bleed Fix page registered path={}", path);
+    logger::info("[LBF] menu page registered section=Light Bleed Fix item=Settings");
 }
 
 void OnPostPostLoad() {
