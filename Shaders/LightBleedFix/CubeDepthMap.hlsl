@@ -35,10 +35,10 @@ float DepthPSMain(VertexOutput input) : SV_Depth
 	return DepthFor(input);
 }
 
-cbuffer PreviewConstants : register(b0)
+cbuffer PreviewConstants : register(b1)
 {
-	float Contrast;
-	float2 Pad;
+	float PreviewContrast;
+	float3 PreviewPad;
 };
 
 Texture2DArray DepthTexture : register(t0);
@@ -62,6 +62,6 @@ PreviewVSOutput PreviewVS(uint id : SV_VertexID)
 float4 PreviewPSMain(PreviewVSOutput input) : SV_Target0
 {
 	float depth = DepthTexture.Sample(PointClamp, float3(input.UV, 0.0f)).r;
-	depth = saturate((depth - 0.5f) * Contrast + 0.5f);
+	depth = saturate((depth - 0.5f) * PreviewContrast + 0.5f);
 	return float4(depth, depth, depth, 1.0f);
 }

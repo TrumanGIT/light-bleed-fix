@@ -16,7 +16,7 @@ The agent did not build or run anything. Build and run on Windows as usual.
   ```ini
   [LightBleedFix]
   Enabled=1
-  DebugSceneCrossCheck=0
+  DebugSceneCrossCheck=1
   CubeSize=256
   MaxLights=8
   Contrast=1.0
@@ -43,6 +43,11 @@ On the first frames after installation:
   `[LBF] Present thread <tid> != main thread <tid>; disabling scene work`, sets its failure flag,
   and stops building. The game keeps running.
 
+When the cube resources are created (first build, or the first Present after install):
+
+- `[LBF] cube resources ready size=256 maxLights=8 layers=48`
+- Any `shader compile failed` line is a fail: the cube never builds and the previews stay empty.
+
 When the first flagged light is created:
 
 - `first flagged CreatePointLight thread=<tid> ligh=<ligh> ref=<ref>`
@@ -52,14 +57,20 @@ Per build (about 1 s after the cell enters, or 3 s after first creation if the c
 
 ```
 cube built ptr=<light> ref=<refFormID> slot=<0..7> pos=(x,y,z) radius=<r>
-shapesCollected=<n> skipped(notTri=a outside=b noRenderer=c skinned=d alpha=e tooManyIndices=f) tris=<t> ms=<ms>
+shapesCollected=<n> skipped(notTri=a outside=b noRenderer=c skinned=d alpha=e tooManyIndices=f noRawData=g) halfPrec=h tris=<t> ms=<ms>
 ```
 
 - `slot` is the first free slot at build time. A build that finds all 8 slots used logs
-  `[LBF] cube slots exhausted (8/8), skipping ptr=... ref=...` and does not build.
-- `skipped` counts are per build and use the five requested reasons plus `tooManyIndices` for the
-  16-bit index guard. There is no name-based exclusion, so `ApoParWall01:7` is skipped only if it
-  has an alpha property (it is alpha tested), not because of its name.
+  `[LBF] cube slots exhausted (8/8), skipping ptr=... ref=...` once per light; later attempts
+  retry silently.
+- `noRawData` counts collected shapes dropped in the second pass (no VF_VERTEX, null raw
+  vertex/index data, or zero counts); it is not a skip of the light.
+- `halfPrec` counts shapes whose vertex desc lacks `VF_FULLPREC` (positions decoded as half
+  floats); it is not a skip.
+- `skipped` counts are per build and use the requested reasons plus `tooManyIndices` for the
+  16-bit index guard and `noRawData` for second-pass drops. There is no name-based exclusion, so
+  `ApoParWall01:7` is skipped only if it has an alpha property (it is alpha tested), not because
+  of its name.
 - `ms` covers collection, temporary geometry copy, and the 6 face renders.
 
 Previews (only while the page is open and a light is selected):
@@ -69,9 +80,10 @@ Previews (only while the page is open and a light is selected):
 
 On removal / reload:
 
-- `RemoveLight` releases the slot immediately; the queue path also releases it. If the removed
-  light was selected, the selection is cleared and the previews are released after the frame
-  that last drew them.
+- `RemoveLight` no longer touches D3D; it pushes a Remove event to the render queue, and
+  FrameTick releases the slot there. If the removed light was selected, the selection is
+  cleared and the previews are released after the frame that last drew them (deferred two
+  frames).
 
 ## 1. Load the test cell
 
@@ -123,6 +135,27 @@ On removal / reload:
 2. Pass: a failure is logged once with the failing call, and the game keeps running. (Do not
    force this in normal play; note it if the log shows it.)
 
+## Disable/Enable (carried from Stage 1)
+
+Stage 2 does not rebuild on Enable/Disable; that is Stage 4. These commands exercise the
+Stage 1 logging path only.
+
+1. In the console, click a solid wall static near the test light (not the lattice).
+2. Run `disable`, wait a frame, then `enable`.
+3. Expected, in order:
+
+```
+Disable ref=<wall> baseType=Static static=true thread=<tid> lightsWithin1000=1
+queue rebuild marked
+Enable ref=<wall> baseType=Static static=true thread=<tid> lightsWithin1000=1 resetInventory=false
+queue rebuild marked
+```
+
+   The required fields are the action, ref form ID, `static=true`, `lightsWithin1000=1`, and
+   for Enable `resetInventory=false`; each must be followed by `queue rebuild marked`.
+4. Pass: both lines log with the same ref and count 1, each followed by `queue rebuild marked`.
+   No `cube built` line for these commands is expected in Stage 2.
+
 ## ImTextureID note
 
 `SKSEMenuFramework.h` defines `ImTextureID` as `void*` and exposes `LoadTexture` as an opaque
@@ -136,8 +169,7 @@ from a framework comment.
 ## Not verified by the agent
 
 - No build and no in-game run were performed. The plugin is Windows/MSVC; this container is Linux.
-- The real Present vtable index is assumed to be 8 from the IDXGISwapChain interface order
-  (QueryInterface..GetDevice = 0-7, Present = 8). Confirm with the first log line
-  (`Present hook installed vtableIndex=8`) and the first `Present call` thread ids.
+- The hook detours the DXGI Present implementation (vtable[8] of the game's swap chain).
+  Confirm that `Present call` lines appear and match the main thread.
 - The exact shape/vertex layout of `ApoParWall01:7` and the test cell's light are only known from
   the test setup; the collector rules are implemented per the Stage 2 spec.

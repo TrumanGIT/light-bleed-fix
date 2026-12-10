@@ -20,6 +20,8 @@ struct ID3D11SamplerState;
 struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
 struct ID3D11VertexShader;
+struct ID3D11Device;
+struct ID3D11DeviceContext;
 
 namespace RE { class NiLight; }
 
@@ -44,13 +46,17 @@ public:
         std::uint32_t skippedSkinned = 0;
         std::uint32_t skippedAlpha = 0;
         std::uint32_t skippedTooManyIndices = 0;
+        std::uint32_t skippedNoRawData = 0;
+        std::uint32_t halfPrec = 0;
         float builtRadius = 0.0f;
         std::int64_t ms = 0;
     };
 
-    BuildResult BuildLight(RE::NiLight* a_light, const Manager::Entry& a_entry);
+    BuildResult BuildLight(RE::NiLight* a_light, Manager::Entry& a_entry);
     void UpdatePreviews(bool a_uiOpen, RE::NiLight* a_selected, float a_contrast);
     void ReleasePreviews();
+    void ReleaseSlot(RE::NiLight* a_light);
+    void TickPendingPreviewRelease();
     ID3D11ShaderResourceView* GetPreviewSRV(std::uint32_t a_face) const;
     bool IsReady() const { return initialized; }
     std::uint32_t GetMaxLights() const { return maxLights; }
@@ -71,7 +77,6 @@ private:
         ID3D11VertexShader** a_vertexShader, ID3D11PixelShader** a_pixelShader, ID3DBlob** a_blob = nullptr);
     void CreateCubeResources();
     void CreateLayerSRVs(std::uint32_t a_slot);
-    void ReleaseSlot(RE::NiLight* a_light);
     std::uint32_t AcquireSlot(RE::NiLight* a_light);
     void MarkPreviewsDirty() { previewValid = false; }
 
@@ -103,6 +108,9 @@ private:
     std::array<winrt::com_ptr<ID3D11Texture2D>, kCubeFaces> previewTextures;
     std::array<winrt::com_ptr<ID3D11RenderTargetView>, kCubeFaces> previewRTVs;
     std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kCubeFaces> previewSRVs;
+    std::array<winrt::com_ptr<ID3D11Texture2D>, kCubeFaces> pendingTextures{};
+    std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kCubeFaces> pendingSRVs{};
+    std::uint32_t pendingFrames = 0;
 
     RE::NiLight* previewLight = nullptr;
     float previewContrast = 0.0f;

@@ -101,19 +101,11 @@ void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action, const char*
     Manager::MarkNearbyDirty(a_ref, true);
 }
 
-std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>* a_entry, void* a_lockOwner, void* a_lockIndex) {
+std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>* a_entry, void* a_lockOwner, void* a_lockIndex, std::int32_t a_flags) {
     RE::NiLight* light = nullptr;
     if (a_entry != nullptr && *a_entry != nullptr) {
         if (auto* bsLight = (*a_entry).get()) {
             light = bsLight->light.get();
-        }
-    }
-
-    if (light != nullptr) {
-        Manager::g_cubeDepthMap.ReleaseSlot(light);
-        if (Manager::g_selectedLight.load() == light) {
-            Manager::g_selectedLight.store(nullptr);
-            Manager::g_cubeDepthMap.ReleasePreviews();
         }
     }
 
@@ -123,12 +115,14 @@ std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>
         wasRegistered ? "true" : "false",
         GetCurrentThreadId(),
         Manager::g_registry.Size());
-    Manager::g_queue.Push(Manager::EventKind::Remove, light);
+    if (wasRegistered) {
+        Manager::g_renderQueue.Push(Manager::EventKind::Remove, light);
+    }
 
     if (g_removeLightTrampoline == nullptr) {
         return 0;
     }
-    return g_removeLightTrampoline(a_this, a_entry, a_lockOwner, a_lockIndex);
+    return g_removeLightTrampoline(a_this, a_entry, a_lockOwner, a_lockIndex, a_flags);
 }
 
 RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_params) {
@@ -204,6 +198,7 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
         if (flagged) {
             Manager::Entry entry{};
             entry.refFormID = a_ref->GetFormID();
+            entry.lighFormID = a_ligh->GetFormID();
             entry.position = a_ref->GetPosition();
             entry.radius = static_cast<float>(a_ligh->data.radius);
             if (auto* cell = a_ref->GetParentCell()) {
@@ -227,6 +222,7 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
                 reinterpret_cast<std::uintptr_t>(light),
                 a_ref->GetFormID());
             Manager::g_registry.Erase(light);
+            Manager::g_renderQueue.Push(Manager::EventKind::Remove, light);
         }
 
         Manager::g_queue.Push(Manager::EventKind::Add, light);
@@ -317,12 +313,21 @@ bool Install() {
     }
 
     wchar_t shadersPath[MAX_PATH]{};
+    REL::Version shadersVersion{};
+    bool shadersVersionKnown = false;
     if (GetModuleFileNameW(shaders, shadersPath, MAX_PATH) != 0) {
         const auto version = REL::GetFileVersion(std::wstring(shadersPath));
+        if (version != nullptr) {
+            shadersVersion = *version;
+            shadersVersionKnown = true;
+        }
         logger::info("CommunityShaders loaded version={}",
             version ? version->string(".") : "unknown");
     } else {
         logger::info("CommunityShaders loaded (path unavailable)");
+    }
+    if (!shadersVersionKnown || shadersVersion != REL::Version{ 1, 8, 4, 0 }) {
+        logger::warning("shipped Lighting.hlsl targets CS 1.8.4.0");
     }
 
     const auto moduleBase = REL::Module::get().base();

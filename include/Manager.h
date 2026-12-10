@@ -41,6 +41,7 @@ struct Entry {
     bool backstopLogged{};
     bool built{};
     bool rebuildRequested{};
+    bool slotsExhaustedLogged{};
     RE::NiPoint3 builtPosition{};
     float builtRadius{};
     std::int64_t builtMs{};
@@ -120,6 +121,7 @@ private:
 
 inline Registry g_registry;
 inline Queue g_queue;
+inline Queue g_renderQueue;
 inline CellState g_cellState;
 
 void Start();
@@ -141,7 +143,7 @@ struct RegistryEntry {
 };
 
 void Snapshot(std::vector<RegistryEntry>& a_out);
-bool GetEntry(RE::NiLight* a_light, Entry& a_out) const;
+bool GetEntry(RE::NiLight* a_light, Entry& a_out);
 bool UpdateBuilt(RE::NiLight* a_light, const Entry& a_entry);
 void FrameTick();
 bool BuildOne();

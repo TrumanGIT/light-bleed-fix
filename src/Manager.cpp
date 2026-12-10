@@ -1,6 +1,7 @@
 ﻿#include "Manager.h"
 
 #include <Windows.h>
+#include <dxgi1_6.h>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -142,7 +143,7 @@ void CrossCheckScene() {
 
 namespace {
 
-using PresentFn = HRESULT (__stdcall*)(REX::W32::IDXGISwapChain*, UINT, UINT);
+using PresentFn = HRESULT (__stdcall*)(::IDXGISwapChain*, UINT, UINT);
 
 PresentFn g_presentOriginal = nullptr;
 std::atomic<bool> g_presentInstalled{ false };
@@ -299,7 +300,7 @@ void __stdcall DrawLightBleedPage() {
     Manager::g_uIFrames.fetch_add(1);
 }
 
-HRESULT __stdcall PresentHook(REX::W32::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a_flags) {
+HRESULT __stdcall PresentHook(::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a_flags) {
     const auto tid = GetCurrentThreadId();
     const auto call = g_presentCalls.fetch_add(1) + 1;
     if (call <= 3) {
@@ -618,22 +619,22 @@ void Tick() {
     }
 }
 
-void Manager::Snapshot(std::vector<RegistryEntry>& a_out) {
+void Snapshot(std::vector<RegistryEntry>& a_out) {
     a_out.clear();
     g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
         a_out.push_back(RegistryEntry{ a_light, a_entry });
     });
 }
 
-bool Manager::GetEntry(RE::NiLight* a_light, Entry& a_out) const {
+bool GetEntry(RE::NiLight* a_light, Entry& a_out) {
     return g_registry.Get(a_light, a_out);
 }
 
-bool Manager::UpdateBuilt(RE::NiLight* a_light, const Entry& a_entry) {
+bool UpdateBuilt(RE::NiLight* a_light, const Entry& a_entry) {
     return g_registry.Update(a_light, a_entry);
 }
 
-bool Manager::BuildOne() {
+bool BuildOne() {
     RE::NiPointer<RE::NiLight> keep;
     Entry entry;
     bool found = false;
@@ -677,15 +678,17 @@ bool Manager::BuildOne() {
     }
 
     logger::info("cube built ptr={:x} ref={:08X} slot={} pos=({},{},{}) radius={} shapesCollected={} "
-        "skipped(notTri={} outside={} noRenderer={} skinned={} alpha={} tooManyIndices={}) tris={} ms={}",
+        "skipped(notTri={} outside={} noRenderer={} skinned={} alpha={} tooManyIndices={} noRawData={}) "
+        "halfPrec={} tris={} ms={}",
         reinterpret_cast<std::uintptr_t>(keep.get()), done.refFormID, result.slot,
         done.builtPosition.x, done.builtPosition.y, done.builtPosition.z, result.builtRadius,
         result.shapes, result.skippedNotTri, result.skippedOutside, result.skippedNoRenderer,
-        result.skippedSkinned, result.skippedAlpha, result.skippedTooManyIndices, result.tris, result.ms);
+        result.skippedSkinned, result.skippedAlpha, result.skippedTooManyIndices,
+        result.skippedNoRawData, result.halfPrec, result.tris, result.ms);
     return true;
 }
 
-bool Manager::SceneWorkAllowed() {
+bool SceneWorkAllowed() {
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (player == nullptr) return false;
     if (player->GetParentCell() == nullptr) return false;
@@ -693,8 +696,9 @@ bool Manager::SceneWorkAllowed() {
     return true;
 }
 
-void Manager::FrameTick() {
+void FrameTick() {
     if (t_inFrameTick) return;
+    g_cubeDepthMap.TickPendingPreviewRelease();
     if (g_failed.load()) return;
     if (!g_featureEnabled.load()) return;
 
@@ -712,23 +716,8 @@ void Manager::FrameTick() {
     }
     const bool uiOpen = g_uiStalled == 0;
 
-    if (g_registry.Size() == 0) {
-        if (g_selectedLight.load() != nullptr) {
-            Entry entry{};
-            if (!Manager::GetEntry(g_selectedLight.load(), entry)) {
-                g_selectedLight.store(nullptr);
-                g_cubeDepthMap.ReleasePreviews();
-            }
-        }
-        return;
-    }
-
-    g_cubeDepthMap.UpdatePreviews(uiOpen, g_selectedLight.load(), g_contrast.load());
-
-    if (!SceneWorkAllowed()) return;
-
     QueueEvent event{};
-    while (g_queue.Pop(event)) {
+    while (g_renderQueue.Pop(event)) {
         if (event.kind == EventKind::Remove) {
             g_cubeDepthMap.ReleaseSlot(event.light);
             if (g_selectedLight.load() == event.light) {
@@ -739,6 +728,21 @@ void Manager::FrameTick() {
             RequestRebuild(event.light);
         }
     }
+
+    if (g_registry.Size() == 0) {
+        if (g_selectedLight.load() != nullptr) {
+            Entry entry{};
+            if (!GetEntry(g_selectedLight.load(), entry)) {
+                g_selectedLight.store(nullptr);
+                g_cubeDepthMap.ReleasePreviews();
+            }
+        }
+        return;
+    }
+
+    g_cubeDepthMap.UpdatePreviews(uiOpen, g_selectedLight.load(), g_contrast.load());
+
+    if (!SceneWorkAllowed()) return;
 
     if (g_rebuildRequested.exchange(false)) {
         auto* selected = g_selectedLight.load();
@@ -752,7 +756,7 @@ void Manager::FrameTick() {
     g_cubeDepthMap.UpdatePreviews(uiOpen, g_selectedLight.load(), g_contrast.load());
 }
 
-void Manager::RequestRebuild(RE::NiLight* a_light) {
+void RequestRebuild(RE::NiLight* a_light) {
     if (a_light == nullptr) return;
     g_registry.ForEach([a_light](RE::NiLight* light, Entry& entry) {
         if (light != a_light) return;
@@ -762,7 +766,7 @@ void Manager::RequestRebuild(RE::NiLight* a_light) {
     });
 }
 
-void Manager::InstallPresentHook() {
+void InstallPresentHook() {
     if (g_presentInstalled.load()) return;
 
     auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
@@ -770,7 +774,7 @@ void Manager::InstallPresentHook() {
         logger::error("[LBF] Present hook: renderer singleton unavailable");
         return;
     }
-    auto* swapChain = renderer->data.renderWindows[0].swapChain;
+    auto* swapChain = reinterpret_cast<::IDXGISwapChain*>(renderer->data.renderWindows[0].swapChain);
     if (swapChain == nullptr) {
         logger::error("[LBF] Present hook: swap chain unavailable at kDataLoaded");
         return;
@@ -791,13 +795,13 @@ void Manager::InstallPresentHook() {
         kPresentIndex, original, GetCurrentThreadId());
 }
 
-void Manager::NoteMainThread() {
+void NoteMainThread() {
     const auto tid = static_cast<std::int32_t>(GetCurrentThreadId());
     if (g_mainThreadId.load() == 0) g_mainThreadId.store(tid);
     logger::info("[LBF] main thread id={}", tid);
 }
 
-void Manager::RegisterPage() {
+void RegisterPage() {
     static bool registered = false;
     if (registered) return;
 

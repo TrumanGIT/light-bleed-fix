@@ -1,8 +1,10 @@
 ﻿#include "Features/PointLightOcclusion/CubeDepthMap.h"
 
 #include "Manager.h"
+#include "Overlay.h"
 
 #include <DirectXMath.h>
+#include <directxtk/SimpleMath.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 
@@ -91,7 +93,20 @@ DirectX::SimpleMath::Matrix BuildFaceViewProj(int a_face, float a_radius)
 	return projection * view;
 }
 
-constexpr UINT kCBSlots = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
+constexpr UINT kScopedCBSlots = 2;
+
+ID3D11Device* GetD3DDevice()
+{
+    return reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
+}
+
+ID3D11DeviceContext* GetD3DContext()
+{
+    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+    return renderer != nullptr
+        ? reinterpret_cast<ID3D11DeviceContext*>(renderer->data.context)
+        : nullptr;
+}
 
 class ScopedState
 {
@@ -108,8 +123,10 @@ public:
 		context->IAGetInputLayout(&inputLayout);
 		context->VSGetShader(&vertexShader, nullptr, 0);
 		context->PSGetShader(&pixelShader, nullptr, 0);
-		context->VSGetConstantBuffers(0, kCBSlots, vsConstantBuffers);
-		context->PSGetConstantBuffers(0, kCBSlots, psConstantBuffers);
+		context->VSGetConstantBuffers(0, kScopedCBSlots, vsConstantBuffers);
+		context->PSGetConstantBuffers(0, kScopedCBSlots, psConstantBuffers);
+		context->PSGetShaderResources(0, 2, psShaderResources);
+		context->PSGetSamplers(0, 2, psSamplers);
 
 		context->OMGetBlendState(&blendState, blendFactor, &sampleMask);
 		context->GSGetShader(&geometryShader, nullptr, 0);
@@ -133,8 +150,10 @@ public:
 		context->GSSetShader(geometryShader, nullptr, 0);
 		context->HSSetShader(hullShader, nullptr, 0);
 		context->DSSetShader(domainShader, nullptr, 0);
-		context->VSSetConstantBuffers(0, kCBSlots, vsConstantBuffers);
-		context->PSSetConstantBuffers(0, kCBSlots, psConstantBuffers);
+		context->VSSetConstantBuffers(0, kScopedCBSlots, vsConstantBuffers);
+		context->PSSetConstantBuffers(0, kScopedCBSlots, psConstantBuffers);
+		context->PSSetShaderResources(0, 2, psShaderResources);
+		context->PSSetSamplers(0, 2, psSamplers);
 		context->VSSetShader(vertexShader, nullptr, 0);
 		context->PSSetShader(pixelShader, nullptr, 0);
 		context->IASetInputLayout(inputLayout);
@@ -169,6 +188,12 @@ private:
 		for (ID3D11Buffer* buffer : psConstantBuffers) {
 			if (buffer) buffer->Release();
 		}
+		for (ID3D11ShaderResourceView* view : psShaderResources) {
+			if (view) view->Release();
+		}
+		for (ID3D11SamplerState* sampler : psSamplers) {
+			if (sampler) sampler->Release();
+		}
 		if (vertexBuffer) vertexBuffer->Release();
 		if (indexBuffer) indexBuffer->Release();
 	}
@@ -184,8 +209,10 @@ private:
 	ID3D11InputLayout* inputLayout = nullptr;
 	ID3D11VertexShader* vertexShader = nullptr;
 	ID3D11PixelShader* pixelShader = nullptr;
-	ID3D11Buffer* vsConstantBuffers[kCBSlots]{};
-	ID3D11Buffer* psConstantBuffers[kCBSlots]{};
+	ID3D11Buffer* vsConstantBuffers[kScopedCBSlots]{};
+	ID3D11Buffer* psConstantBuffers[kScopedCBSlots]{};
+	ID3D11ShaderResourceView* psShaderResources[2]{};
+	ID3D11SamplerState* psSamplers[2]{};
 	ID3D11BlendState* blendState = nullptr;
 	float blendFactor[4]{};
 	UINT sampleMask = 0;
@@ -203,7 +230,7 @@ private:
 
 } // namespace
 
-CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, const Manager::Entry& a_entry)
+CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, Manager::Entry& a_entry)
 {
 	BuildResult result{};
 	if (a_light == nullptr) {
@@ -215,8 +242,8 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, const M
 		logger::error("[LBF] cube: renderer unavailable during build");
 		return result;
 	}
-	ID3D11Device* device = renderer->data.forwarder;
-	ID3D11DeviceContext* context = renderer->data.context;
+	ID3D11Device* device = GetD3DDevice();
+	ID3D11DeviceContext* context = GetD3DContext();
 	if (device == nullptr || context == nullptr) {
 		logger::error("[LBF] cube: device/context unavailable during build");
 		return result;
@@ -228,16 +255,24 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, const M
 
 	const auto start = std::chrono::steady_clock::now();
 
-	float radius = a_light->data.radius;
-	if (radius <= 0.0f) radius = a_entry.radius;
+	float radius = 0.0f;
+	if (auto* overlay = LBF::GetOverlay(a_light)) {
+		radius = overlay->radius;
+	}
+	if (radius <= 0.0f) {
+		radius = a_entry.radius;
+	}
 	result.builtRadius = radius;
 
 	const RE::NiPoint3 lightPosition = a_light->world.translate;
 
 	const std::uint32_t slot = AcquireSlot(a_light);
 	if (slot == kNoSlot) {
-		logger::info("[LBF] cube slots exhausted ({}/{}), skipping ptr={:x} ref={:08X}",
-			maxLights, maxLights, reinterpret_cast<std::uintptr_t>(a_light), a_entry.refFormID);
+		if (!a_entry.slotsExhaustedLogged) {
+			a_entry.slotsExhaustedLogged = true;
+			logger::info("[LBF] cube slots exhausted ({}/{}), skipping ptr={:x} ref={:08X}",
+				maxLights, maxLights, reinterpret_cast<std::uintptr_t>(a_light), a_entry.refFormID);
+		}
 		return result;
 	}
 	result.slot = slot;
@@ -249,7 +284,8 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, const M
 	std::uint32_t skippedSkinned = 0;
 	std::uint32_t skippedAlpha = 0;
 	std::uint32_t skippedTooMany = 0;
-	std::uint32_t tris = 0;
+	std::uint32_t skippedNoRawData = 0;
+	std::uint32_t halfPrec = 0;
 
 	auto* tes = RE::TES::GetSingleton();
 	if (tes == nullptr) {
@@ -315,14 +351,12 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, const M
 			}
 
 			collected.emplace_back(tri);
-			tris += triData.triangleCount;
 			return RE::BSVisit::BSVisitControl::kContinue;
 		});
 
 		return RE::BSContainer::ForEachResult::kContinue;
 	});
 
-	result.tris = tris;
 	result.skippedNotTri = skippedNotTri;
 	result.skippedOutside = skippedOutside;
 	result.skippedNoRenderer = skippedNoRenderer;
@@ -336,17 +370,20 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, const M
 	for (const auto& shapePointer : collected) {
 		RE::BSTriShape* tri = shapePointer.get();
 		if (tri == nullptr) {
+			++skippedNoRawData;
 			continue;
 		}
 
 		auto& runtime = tri->GetGeometryRuntimeData();
 		auto* rendererData = runtime.rendererData;
 		if (rendererData == nullptr) {
+			++skippedNoRawData;
 			continue;
 		}
 
 		auto& vertexDesc = rendererData->vertexDesc;
 		if ((vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_VERTEX) == 0) {
+			++skippedNoRawData;
 			continue;
 		}
 
@@ -354,18 +391,34 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, const M
 		const std::uint32_t positionOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
 		const auto triData = tri->GetTrishapeRuntimeData();
 		if (rendererData->rawVertexData == nullptr || rendererData->rawIndexData == nullptr) {
+			++skippedNoRawData;
 			continue;
 		}
 		if (triData.vertexCount == 0 || triData.triangleCount == 0) {
+			++skippedNoRawData;
 			continue;
+		}
+
+		const bool fullPrec = (vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_FULLPREC) != 0;
+		if (!fullPrec) {
+			++halfPrec;
 		}
 
 		const std::uint8_t* positionBase = rendererData->rawVertexData + positionOffset;
 		std::vector<DirectX::SimpleMath::Vector3> positions;
 		positions.reserve(triData.vertexCount);
 		for (std::uint32_t vertex = 0; vertex < triData.vertexCount; ++vertex) {
-			const float* position = reinterpret_cast<const float*>(positionBase + vertex * stride);
-			const RE::NiPoint3 local(position[0], position[1], position[2]);
+			const std::uint8_t* vertexData = positionBase + vertex * stride;
+			RE::NiPoint3 local;
+			if (fullPrec) {
+				const float* position = reinterpret_cast<const float*>(vertexData);
+				local = RE::NiPoint3(position[0], position[1], position[2]);
+			} else {
+				const auto* position = reinterpret_cast<const DirectX::PackedVector::XMFLOAT16*>(vertexData);
+				local = RE::NiPoint3(DirectX::PackedVector::XMConvertHalfToFloat(position->x),
+					DirectX::PackedVector::XMConvertHalfToFloat(position->y),
+					DirectX::PackedVector::XMConvertHalfToFloat(position->z));
+			}
 			const RE::NiPoint3 world = tri->world * local;
 			const RE::NiPoint3 relative = world - lightPosition;
 			positions.emplace_back(relative.x, relative.y, relative.z);
@@ -408,6 +461,13 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, const M
 		temp.push_back(std::move(shape));
 	}
 
+	result.tris = 0;
+	for (const auto& shape : temp) {
+		result.tris += shape.indexCount / 3;
+	}
+	result.skippedNoRawData = skippedNoRawData;
+	result.halfPrec = halfPrec;
+
 	if (!RenderCube(slot, lightPosition, radius, temp)) {
 		logger::error("[LBF] cube: render failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
 		Manager::g_failed.store(true);
@@ -435,7 +495,7 @@ bool CubeDepthMap::EnsureResources()
 		logger::error("[LBF] cube: renderer singleton unavailable");
 		return false;
 	}
-	ID3D11Device* device = renderer->data.forwarder;
+	ID3D11Device* device = GetD3DDevice();
 	if (device == nullptr) {
 		logger::error("[LBF] cube: device unavailable");
 		return false;
@@ -528,7 +588,7 @@ void CubeDepthMap::CreateCubeResources()
 {
 	auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 	if (renderer == nullptr) return;
-	ID3D11Device* device = renderer->data.forwarder;
+	ID3D11Device* device = GetD3DDevice();
 	if (device == nullptr) return;
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
@@ -565,10 +625,10 @@ void CubeDepthMap::CreateCubeResources()
 	D3D11_SHADER_RESOURCE_VIEW_DESC cubeSRVDesc{};
 	cubeSRVDesc.Format = DXGI_FORMAT_R32_FLOAT;
 	cubeSRVDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
-	cubeSRVDesc.Texture2DArray.FirstArraySlice = 0;
-	cubeSRVDesc.Texture2DArray.ArraySize = maxLights;
-	cubeSRVDesc.Texture2DArray.MostDetailedMip = 0;
-	cubeSRVDesc.Texture2DArray.MipLevels = 1;
+	cubeSRVDesc.TextureCubeArray.MostDetailedMip = 0;
+	cubeSRVDesc.TextureCubeArray.MipLevels = 1;
+	cubeSRVDesc.TextureCubeArray.First2DArrayFace = 0;
+	cubeSRVDesc.TextureCubeArray.NumCubes = maxLights;
 	if (FAILED(device->CreateShaderResourceView(cubeTexture.get(), &cubeSRVDesc, cubeSRV.put()))) {
 		logger::error("[LBF] cube: could not create cube SRV");
 		return;
@@ -619,7 +679,7 @@ void CubeDepthMap::CreateCubeResources()
 	}
 
 	D3D11_SAMPLER_DESC samplerDesc{};
-	samplerDesc.Filter = D3D11_FILTER_POINT;
+	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
 	samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
 	samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
 	samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -634,7 +694,7 @@ void CubeDepthMap::CreateLayerSRVs(std::uint32_t a_slot)
 {
 	auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 	if (renderer == nullptr) return;
-	ID3D11Device* device = renderer->data.forwarder;
+	ID3D11Device* device = GetD3DDevice();
 	if (device == nullptr) return;
 
 	for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
@@ -686,7 +746,7 @@ bool CubeDepthMap::RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightP
 {
 	auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 	if (renderer == nullptr) return false;
-	ID3D11DeviceContext* context = renderer->data.context;
+	ID3D11DeviceContext* context = GetD3DContext();
 	if (context == nullptr) return false;
 	if (faceCB.get() == nullptr || depthState.get() == nullptr || rasterState.get() == nullptr ||
 		depthInputLayout.get() == nullptr || depthVS.get() == nullptr || depthPS.get() == nullptr) {
@@ -694,6 +754,9 @@ bool CubeDepthMap::RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightP
 	}
 
 	ScopedState state(context);
+
+	ID3D11ShaderResourceView* nullSRV = nullptr;
+	context->PSSetShaderResources(0, 1, &nullSRV);
 
 	D3D11_VIEWPORT viewport{};
 	viewport.Width = static_cast<UINT>(cubeSize);
@@ -762,7 +825,7 @@ bool CubeDepthMap::EnsurePreviewTextures()
 
 	auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 	if (renderer == nullptr) return false;
-	ID3D11Device* device = renderer->data.forwarder;
+	ID3D11Device* device = GetD3DDevice();
 	if (device == nullptr) return false;
 
 	for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
@@ -812,7 +875,7 @@ bool CubeDepthMap::RenderPreviews(std::uint32_t a_slot, float a_contrast)
 {
 	auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 	if (renderer == nullptr) return false;
-	ID3D11DeviceContext* context = renderer->data.context;
+	ID3D11DeviceContext* context = GetD3DContext();
 	if (context == nullptr) return false;
 	if (previewVS.get() == nullptr || previewPS.get() == nullptr || previewCB.get() == nullptr ||
 		previewSampler.get() == nullptr) {
@@ -824,7 +887,7 @@ bool CubeDepthMap::RenderPreviews(std::uint32_t a_slot, float a_contrast)
 	struct PreviewConstants
 	{
 		float Contrast;
-		float Pad[2];
+		float Pad[3];
 	};
 	static_assert(sizeof(PreviewConstants) == 16, "PreviewConstants must be 16 bytes");
 
@@ -858,8 +921,8 @@ bool CubeDepthMap::RenderPreviews(std::uint32_t a_slot, float a_contrast)
 		context->IASetInputLayout(nullptr);
 		context->VSSetShader(previewVS.get(), nullptr, 0);
 		context->PSSetShader(previewPS.get(), nullptr, 0);
-		context->VSSetConstantBuffers(0, 1, &constantBuffer);
-		context->PSSetConstantBuffers(0, 1, &constantBuffer);
+		context->VSSetConstantBuffers(1, 1, &constantBuffer);
+		context->PSSetConstantBuffers(1, 1, &constantBuffer);
 
 		ID3D11ShaderResourceView* depthTexture = slotSRVs[a_slot][face].get();
 		ID3D11ShaderResourceView* textures[] = { depthTexture };
@@ -912,12 +975,45 @@ void CubeDepthMap::UpdatePreviews(bool a_uiOpen, RE::NiLight* a_selected, float 
 
 void CubeDepthMap::ReleasePreviews()
 {
-	previewTextures = {};
-	previewRTVs = {};
-	previewSRVs = {};
-	previewLight = nullptr;
-	previewContrast = 0.0f;
-	previewValid = false;
+	const bool hasCurrent = previewLight != nullptr || previewValid ||
+		previewTextures[0].get() != nullptr || previewSRVs[0].get() != nullptr;
+	if (hasCurrent) {
+		if (pendingFrames != 0) {
+			pendingTextures = {};
+			pendingSRVs = {};
+			pendingFrames = 0;
+		}
+		for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
+			pendingTextures[face] = previewTextures[face];
+			pendingSRVs[face] = previewSRVs[face];
+		}
+		previewTextures = {};
+		previewRTVs = {};
+		previewSRVs = {};
+		previewLight = nullptr;
+		previewContrast = 0.0f;
+		previewValid = false;
+		pendingFrames = 2;
+	} else {
+		previewTextures = {};
+		previewRTVs = {};
+		previewSRVs = {};
+		previewLight = nullptr;
+		previewContrast = 0.0f;
+		previewValid = false;
+	}
+}
+
+void CubeDepthMap::TickPendingPreviewRelease()
+{
+	if (pendingFrames == 0) return;
+	if (pendingFrames > 1) {
+		--pendingFrames;
+		return;
+	}
+	pendingTextures = {};
+	pendingSRVs = {};
+	pendingFrames = 0;
 }
 
 ID3D11ShaderResourceView* CubeDepthMap::GetPreviewSRV(std::uint32_t a_face) const
