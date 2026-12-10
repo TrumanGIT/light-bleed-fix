@@ -4,6 +4,7 @@
 #include "Overlay.h"
 
 #include <DirectXMath.h>
+#include <DirectXPackedVector.h>
 #include <directxtk/SimpleMath.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -414,10 +415,10 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, Manager
 				const float* position = reinterpret_cast<const float*>(vertexData);
 				local = RE::NiPoint3(position[0], position[1], position[2]);
 			} else {
-				const auto* position = reinterpret_cast<const DirectX::PackedVector::XMFLOAT16*>(vertexData);
-				local = RE::NiPoint3(DirectX::PackedVector::XMConvertHalfToFloat(position->x),
-					DirectX::PackedVector::XMConvertHalfToFloat(position->y),
-					DirectX::PackedVector::XMConvertHalfToFloat(position->z));
+				const auto* h = reinterpret_cast<const DirectX::PackedVector::HALF*>(vertexData);
+				local = RE::NiPoint3(DirectX::PackedVector::XMConvertHalfToFloat(h[0]),
+					DirectX::PackedVector::XMConvertHalfToFloat(h[1]),
+					DirectX::PackedVector::XMConvertHalfToFloat(h[2]));
 			}
 			const RE::NiPoint3 world = tri->world * local;
 			const RE::NiPoint3 relative = world - lightPosition;

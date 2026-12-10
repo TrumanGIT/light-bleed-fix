@@ -317,7 +317,7 @@ bool Install() {
     bool shadersVersionKnown = false;
     if (GetModuleFileNameW(shaders, shadersPath, MAX_PATH) != 0) {
         const auto version = REL::GetFileVersion(std::wstring(shadersPath));
-        if (version != nullptr) {
+        if (version) {
             shadersVersion = *version;
             shadersVersionKnown = true;
         }
@@ -327,7 +327,7 @@ bool Install() {
         logger::info("CommunityShaders loaded (path unavailable)");
     }
     if (!shadersVersionKnown || shadersVersion != REL::Version{ 1, 8, 4, 0 }) {
-        logger::warning("shipped Lighting.hlsl targets CS 1.8.4.0");
+        logger::warn("shipped Lighting.hlsl targets CS 1.8.4.0");
     }
 
     const auto moduleBase = REL::Module::get().base();
