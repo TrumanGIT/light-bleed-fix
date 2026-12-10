@@ -5,10 +5,19 @@
 #include "RE/B/BSLight.h"
 #include "RE/N/NiLight.h"
 #include "RE/N/NiSmartPointer.h"
+#include "RE/P/PlayerCharacter.h"
 #include "RE/T/TESObjectLIGH.h"
 #include "RE/T/TESObjectREFR.h"
+#include "REL/Relocation.h"
 
 namespace Hooks {
+
+struct PlayerCharacter_Update
+{
+    static void thunk(RE::PlayerCharacter* player, float delta);
+    static void Install();
+    static inline REL::Relocation<decltype(thunk)> func;
+};
 
 using AddLightFn = RE::BSLight* (*)(void* a_this, RE::NiLight* a_light, const void* a_params);
 using CreatePointLightFn = RE::NiLight* (*)(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* a_ref, void* a_root, bool a_b4, bool a_b5, bool a_b6);

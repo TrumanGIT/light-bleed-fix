@@ -29,7 +29,7 @@ inline std::int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
 
-enum class EntryState : std::uint8_t { Idle, Requested, Collected, Failed, Built };
+enum class BuildState : std::uint8_t { Pending, Settling, Collected, Built, Failed };
 
 struct Entry {
     RE::FormID refFormID{};
@@ -37,11 +37,10 @@ struct Entry {
     float radius{};
     RE::FormID lighFormID{};
     std::uint32_t cubeSlot{};
-    bool dirty{};
-    std::int64_t dirtyTimestamp{};
+    std::uint64_t lastDirtyFrame{};
+    float lastDirtyTime{};
     RE::FormID cellID{};
     std::int64_t firstSeen{};
-    bool backstopLogged{};
     bool built{};
     bool rebuildRequested{};
     bool slotsExhaustedLogged{};
@@ -52,7 +51,7 @@ struct Entry {
     std::uint32_t tris{};
     std::int64_t nextBuildAttempt{};
     std::uint32_t generation{};
-    EntryState state{ EntryState::Idle };
+    BuildState state{ BuildState::Pending };
     std::int64_t stateSince{};
     std::int64_t collectMs{};
     std::int64_t renderMs{};
@@ -96,6 +95,7 @@ public:
     RE::FormID CellID(RE::NiLight* a_light) const;
 
     bool RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, PendingJob& a_job);
+    bool MarkSettling(RE::NiLight* a_light, std::uint32_t a_generation);
     bool CompleteCollect(RE::NiLight* a_light, std::uint32_t a_generation, CubeDepthMap::CollectResult&& a_result,
         std::uint32_t a_collectTid, const char** a_dropReason);
     bool TakeCollected(RE::NiLight* a_light, std::uint32_t a_generation, PendingJob& a_out, const char** a_dropReason);
@@ -107,7 +107,6 @@ public:
     void DropAllPendingLocked(const char* a_reason);
     void DropPendingForLight(RE::NiLight* a_light, const char* a_reason);
     void DropAllPending(const char* a_reason);
-    void TickTimeouts();
 
     template <class Fn>
     void ForEach(Fn&& a_fn) {
@@ -157,33 +156,24 @@ public:
     std::int64_t MsSinceEnter() const;
     RE::FormID CellID() const;
     bool IsInterior() const;
-    bool Loaded1s() const;
-    void MarkLoaded1s();
 
 private:
     std::atomic<std::int64_t> enterMs{0};
     std::atomic<RE::FormID> cellID{0};
     std::atomic<bool> interior{false};
     std::atomic<bool> hasEntered{false};
-    std::atomic<bool> loaded1sLogged{false};
 };
 
 inline Registry g_registry;
-inline Queue g_queue;
 inline Queue g_renderQueue;
 inline CellState g_cellState;
-
-void Start();
-void Stop();
 
 void OnPostPostLoad();
 void OnDataLoaded();
 void OnPreLoadGame();
 void OnLoadGame();
-void Tick();
 
 std::size_t CountWithin(const RE::NiPoint3& a_position, float a_radius);
-void MarkNearbyDirty(const RE::TESObjectREFR* a_ref, bool a_static);
 const char* FormTypeName(RE::FormType a_type);
 
 struct RegistryEntry {
@@ -194,7 +184,7 @@ struct RegistryEntry {
 void Snapshot(std::vector<RegistryEntry>& a_out);
 bool GetEntry(RE::NiLight* a_light, Entry& a_out);
 void FrameTick();
-bool BuildOne();
+void OnGameFrame(float delta);
 bool SceneWorkAllowed();
 void RequestRebuild(RE::NiLight* a_light);
 void InstallPresentHook();
@@ -207,7 +197,10 @@ inline std::atomic<bool> g_featureEnabled{ true };
 inline std::atomic<RE::NiLight*> g_selectedLight{ nullptr };
 inline std::atomic<bool> g_rebuildRequested{ false };
 inline std::atomic<float> g_contrast{ 1.0f };
+inline std::atomic<float> g_settleSeconds{ 0.3f };
 inline std::atomic<std::uint64_t> g_uIFrames{ 0 };
 inline CubeDepthMap g_cubeDepthMap;
 
 } // namespace Manager
+
+namespace LightBleedFix = Manager;

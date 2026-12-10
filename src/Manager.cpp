@@ -30,9 +30,13 @@
 namespace Manager {
 namespace {
 
-std::atomic<bool> g_running{ false };
-std::thread g_worker;
+std::atomic<std::uint64_t> g_frameCounter{ 0 };
+const auto g_clockStart = Clock::now();
 std::int64_t g_lastCrossCheck{};
+
+float NowSeconds() {
+    return std::chrono::duration<float>(Clock::now() - g_clockStart).count();
+}
 
 std::string IniPath() {
     char path[MAX_PATH]{};
@@ -170,8 +174,10 @@ void SaveIni() {
     std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetCubeSize());
     WriteIniString("CubeSize", buffer);
     std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_contrast.load());
-    WriteIniString("Contrast", buffer);
-    logger::info("[LBF] INI saved {}", IniPath());
+        WriteIniString("Contrast", buffer);
+        std::snprintf(buffer, sizeof(buffer), "%.2f", Manager::g_settleSeconds.load());
+        WritePrivateProfileStringA("General", "fSettleSeconds", buffer, IniPath().c_str());
+        logger::info("[LBF] INI saved {}", IniPath());
 }
 
 void LoadSettings() {
@@ -187,9 +193,12 @@ void LoadSettings() {
     const auto cubeSize = static_cast<std::uint32_t>(
         GetPrivateProfileIntA("LightBleedFix", "CubeSize", 256, path.c_str()));
     Manager::g_cubeDepthMap.Configure(maxLights, cubeSize);
-    logger::info("[LBF] settings enabled={} contrast={:.2f} maxLights={} cubeSize={}",
-        Manager::g_featureEnabled.load(), Manager::g_contrast.load(),
-        Manager::g_cubeDepthMap.GetMaxLights(), Manager::g_cubeDepthMap.GetCubeSize());
+        const auto settle = GetPrivateProfileFloatA("General", "fSettleSeconds", 0.3f, path.c_str());
+        Manager::g_settleSeconds.store(settle < 0.1f ? 0.1f : (settle > 2.0f ? 2.0f : settle));
+        logger::info("[LBF] settings enabled={} contrast={:.2f} maxLights={} cubeSize={} settleSeconds={:.2f}",
+            Manager::g_featureEnabled.load(), Manager::g_contrast.load(),
+            Manager::g_cubeDepthMap.GetMaxLights(), Manager::g_cubeDepthMap.GetCubeSize(),
+            Manager::g_settleSeconds.load());
 }
 
 void __stdcall DrawLightBleedPage() {
@@ -272,10 +281,15 @@ void __stdcall DrawLightBleedPage() {
     }
 
     ImGuiMCP::Separator();
-    float contrast = Manager::g_contrast.load();
-    if (ImGuiMCP::SliderFloat("Contrast", &contrast, 0.2f, 3.0f, "%.2f")) {
-        Manager::g_contrast.store(contrast);
-    }
+        float contrast = Manager::g_contrast.load();
+        if (ImGuiMCP::SliderFloat("Contrast", &contrast, 0.2f, 3.0f, "%.2f")) {
+            Manager::g_contrast.store(contrast);
+        }
+
+        float settle = Manager::g_settleSeconds.load();
+        if (ImGuiMCP::SliderFloat("Settle Seconds", &settle, 0.1f, 2.0f, "%.2f")) {
+            Manager::g_settleSeconds.store(settle);
+        }
 
     if (Manager::g_selectedLight.load() != nullptr) {
         ImGuiMCP::Text("Faces");
@@ -355,11 +369,13 @@ bool Registry::Register(RE::NiLight* a_light, Entry&& a_entry) {
         return false;
     }
     a_entry.generation = nextGeneration.fetch_add(1);
-    a_entry.state = EntryState::Idle;
-    a_entry.stateSince = NowMs();
-    a_entry.hasSlot = false;
-    auto result = entries.emplace(a_light, std::move(a_entry));
-    return result.second;
+        a_entry.state = BuildState::Pending;
+        a_entry.lastDirtyFrame = g_frameCounter.load();
+        a_entry.lastDirtyTime = NowSeconds();
+        a_entry.stateSince = NowMs();
+        a_entry.hasSlot = false;
+        auto result = entries.emplace(a_light, std::move(a_entry));
+        return result.second;
 }
 
 bool Registry::Upsert(RE::NiLight* a_light, Entry&& a_entry) {
@@ -370,11 +386,13 @@ bool Registry::Upsert(RE::NiLight* a_light, Entry&& a_entry) {
     auto it = entries.find(a_light);
     if (it == entries.end()) {
         a_entry.generation = nextGeneration.fetch_add(1);
-        a_entry.state = EntryState::Idle;
-        a_entry.stateSince = NowMs();
-        a_entry.hasSlot = false;
-        entries.emplace(a_light, std::move(a_entry));
-        return false;
+                a_entry.state = BuildState::Pending;
+                a_entry.lastDirtyFrame = g_frameCounter.load();
+                a_entry.lastDirtyTime = NowSeconds();
+                a_entry.stateSince = NowMs();
+                a_entry.hasSlot = false;
+                entries.emplace(a_light, std::move(a_entry));
+                return false;
     }
 
     if (it->second.hasSlot) {
@@ -390,10 +408,12 @@ bool Registry::Upsert(RE::NiLight* a_light, Entry&& a_entry) {
         generation);
 
     a_entry.generation = generation;
-    a_entry.state = EntryState::Idle;
-    a_entry.stateSince = NowMs();
-    a_entry.hasSlot = false;
-    a_entry.built = false;
+        a_entry.state = BuildState::Pending;
+        a_entry.lastDirtyFrame = g_frameCounter.load();
+        a_entry.lastDirtyTime = NowSeconds();
+        a_entry.stateSince = NowMs();
+        a_entry.hasSlot = false;
+        a_entry.built = false;
     a_entry.rebuildRequested = false;
     a_entry.cubeSlot = 0;
     a_entry.collectMs = 0;
@@ -446,38 +466,57 @@ bool Registry::RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, 
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex);
-    auto it = entries.find(a_light);
-    if (it == entries.end()) {
-        return false;
-    }
-    Entry& entry = it->second;
-    if (entry.generation != a_generation) {
-        return false;
-    }
-    if (entry.state != EntryState::Idle && entry.state != EntryState::Failed) {
-        return false;
-    }
-    auto bit = pending.find(a_light);
-    if (bit != pending.end() && bit->second.contains(a_generation)) {
-        return false;
-    }
+        const auto now = NowMs();
+        auto it = entries.find(a_light);
+        if (it == entries.end()) {
+            return false;
+        }
+        Entry& entry = it->second;
+        if (entry.generation != a_generation) {
+            return false;
+        }
+        if (entry.state != BuildState::Pending && entry.state != BuildState::Settling &&
+            entry.state != BuildState::Failed) {
+            return false;
+        }
+        if (entry.state == BuildState::Failed && now < entry.nextBuildAttempt) {
+            return false;
+        }
+        auto bit = pending.find(a_light);
+        if (bit != pending.end() && bit->second.contains(a_generation)) {
+            return false;
+        }
 
-    PendingJob job;
-    job.entry = entry;
-    job.entry.state = EntryState::Requested;
-    job.entry.stateSince = NowMs();
-    job.collected = false;
-    job.keep = RE::NiPointer<RE::NiLight>(a_light);
-    pending[a_light][a_generation] = job;
-    a_job = pending[a_light][a_generation];
+        PendingJob job;
+        job.entry = entry;
+        job.entry.state = BuildState::Settling;
+        job.entry.stateSince = NowMs();
+        job.collected = false;
+        job.keep = RE::NiPointer<RE::NiLight>(a_light);
+        pending[a_light][a_generation] = job;
+        a_job = pending[a_light][a_generation];
 
-    entry.state = EntryState::Requested;
-    entry.stateSince = a_job.entry.stateSince;
-    entry.built = false;
-    entry.hasSlot = false;
-    entry.collectStaleLogged = false;
-    return true;
-}
+        entry.state = BuildState::Settling;
+        entry.stateSince = a_job.entry.stateSince;
+        entry.built = false;
+        entry.hasSlot = false;
+        entry.collectStaleLogged = false;
+        return true;
+        }
+
+        bool Registry::MarkSettling(RE::NiLight* a_light, std::uint32_t a_generation) {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = entries.find(a_light);
+            if (it == entries.end() || it->second.generation != a_generation) {
+                return false;
+            }
+            if (it->second.state != BuildState::Pending) {
+                return false;
+            }
+            it->second.state = BuildState::Settling;
+            it->second.stateSince = NowMs();
+            return true;
+        }
 
 bool Registry::CompleteCollect(RE::NiLight* a_light, std::uint32_t a_generation, CubeDepthMap::CollectResult&& a_result,
     std::uint32_t a_collectTid, const char** a_dropReason)
@@ -511,7 +550,7 @@ bool Registry::CompleteCollect(RE::NiLight* a_light, std::uint32_t a_generation,
     }
 
     Entry& entry = eit->second;
-    if (entry.generation != a_generation || entry.state != EntryState::Requested) {
+    if (entry.generation != a_generation || entry.state != BuildState::Settling) {
         bit->second.erase(jit);
         if (bit->second.empty()) pending.erase(bit);
         if (a_dropReason != nullptr) *a_dropReason = "generation";
@@ -536,7 +575,7 @@ bool Registry::CompleteCollect(RE::NiLight* a_light, std::uint32_t a_generation,
     job.skippedNoRawData = a_result.skippedNoRawData;
     job.halfPrec = a_result.halfPrec;
 
-    entry.state = EntryState::Collected;
+    entry.state = BuildState::Collected;
     entry.stateSince = job.collectedAt;
     entry.collectMs = a_result.ms;
     entry.collectTid = a_collectTid;
@@ -615,7 +654,7 @@ bool Registry::MarkBuilt(RE::NiLight* a_light, std::uint32_t a_generation, const
     entry.collectTid = a_job.collectTid;
     entry.renderTid = static_cast<std::uint32_t>(GetCurrentThreadId());
     entry.collectedAt = 0;
-    entry.state = EntryState::Built;
+    entry.state = BuildState::Built;
     entry.stateSince = NowMs();
     return true;
 }
@@ -638,7 +677,7 @@ bool Registry::Fail(RE::NiLight* a_light, std::uint32_t a_generation, std::int64
     if (entry.hasSlot) {
         g_renderQueue.Push(EventKind::Release, a_light);
     }
-    entry.state = EntryState::Failed;
+    entry.state = BuildState::Failed;
     entry.stateSince = NowMs();
     entry.nextBuildAttempt = a_retryMs;
     entry.built = false;
@@ -674,10 +713,12 @@ bool Registry::RequestRebuild(RE::NiLight* a_light) {
     entry.renderTid = 0;
     entry.collectedAt = 0;
     entry.collectStaleLogged = false;
-    entry.state = EntryState::Idle;
-    entry.stateSince = NowMs();
-    return true;
-}
+    entry.state = BuildState::Pending;
+        entry.lastDirtyFrame = g_frameCounter.load();
+        entry.lastDirtyTime = NowSeconds();
+        entry.stateSince = NowMs();
+        return true;
+    }
 
 void Registry::DropPendingForLightLocked(RE::NiLight* a_light, const char* a_reason) {
     auto bit = pending.find(a_light);
@@ -709,35 +750,6 @@ void Registry::DropAllPendingLocked(const char* a_reason) {
 void Registry::DropAllPending(const char* a_reason) {
     std::lock_guard<std::mutex> lock(mutex);
     DropAllPendingLocked(a_reason);
-}
-
-void Registry::TickTimeouts() {
-    const auto now = NowMs();
-    std::vector<std::pair<RE::NiLight*, std::uint32_t>> timedOut;
-
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        for (auto& [light, entry] : entries) {
-            if (entry.state == EntryState::Requested && now - entry.stateSince > 5000) {
-                timedOut.emplace_back(light, entry.generation);
-            } else if (entry.state == EntryState::Collected && !entry.collectStaleLogged
-                && now - entry.collectedAt > 2000) {
-                entry.collectStaleLogged = true;
-                logger::info("collected pending unconsumed ptr={:x} ref={:08X} ageMs={}",
-                    reinterpret_cast<std::uintptr_t>(light), entry.refFormID, now - entry.collectedAt);
-            }
-        }
-    }
-
-    for (const auto& [light, generation] : timedOut) {
-        if (Fail(light, generation, now + 1000, "timeout")) {
-            Entry entry{};
-            if (Get(light, entry)) {
-                logger::info("collect request timed out ptr={:x} ref={:08X}", reinterpret_cast<std::uintptr_t>(light),
-                    entry.refFormID);
-            }
-        }
-    }
 }
 
 RE::FormID Registry::CellID(RE::NiLight* a_light) const {
@@ -828,14 +840,6 @@ bool CellState::IsInterior() const {
     return interior.load();
 }
 
-bool CellState::Loaded1s() const {
-    return loaded1sLogged.load();
-}
-
-void CellState::MarkLoaded1s() {
-    loaded1sLogged.store(true);
-}
-
 std::size_t CountWithin(const RE::NiPoint3& a_position, float a_radius) {
     const float maxDistanceSq = a_radius * a_radius;
     std::size_t count = 0;
@@ -850,28 +854,6 @@ std::size_t CountWithin(const RE::NiPoint3& a_position, float a_radius) {
     return count;
 }
 
-void MarkNearbyDirty(const RE::TESObjectREFR* a_ref, bool a_static) {
-    if (a_ref == nullptr || !a_static) {
-        return;
-    }
-    const auto position = a_ref->GetPosition();
-    const float maxDistanceSq = 1000.0f * 1000.0f;
-    std::size_t marked = 0;
-    g_registry.ForEach([&](RE::NiLight*, Entry& entry) {
-        const auto dx = entry.position.x - position.x;
-        const auto dy = entry.position.y - position.y;
-        const auto dz = entry.position.z - position.z;
-        if ((dx * dx + dy * dy + dz * dz) <= maxDistanceSq) {
-            entry.dirty = true;
-            entry.dirtyTimestamp = NowMs();
-            ++marked;
-        }
-    });
-    if (marked != 0) {
-        g_queue.Push(EventKind::Rebuild, nullptr);
-    }
-}
-
 const char* FormTypeName(RE::FormType a_type) {
     switch (a_type) {
     case RE::FormType::Static:
@@ -882,86 +864,6 @@ const char* FormTypeName(RE::FormType a_type) {
         return "Light";
     default:
         return "Other";
-    }
-}
-
-void Start() {
-    if (g_running.exchange(true)) {
-        return;
-    }
-
-    g_worker = std::thread([] {
-        logger::info("stage1 worker started thread={}", GetCurrentThreadId());
-        while (g_running.load()) {
-            Tick();
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
-        }
-        logger::info("stage1 worker stopped thread={}", GetCurrentThreadId());
-    });
-    g_worker.detach();
-}
-
-void Stop() {
-    g_running.store(false);
-    if (g_worker.joinable()) {
-        g_worker.join();
-    }
-}
-
-// ponytail: Stage 1 timer worker stands in for the Stage 2 render-thread tick; swap in the render-thread callback when building the cube.
-void Tick() {
-    QueueEvent event{};
-    while (g_queue.Pop(event)) {
-        if (event.kind == EventKind::Add) {
-            if (event.light != nullptr && g_registry.Contains(event.light)) {
-                logger::info("queue add ptr={:x}", reinterpret_cast<std::uintptr_t>(event.light));
-            }
-        } else if (event.kind == EventKind::Release) {
-            logger::info("queue release ptr={:x}", reinterpret_cast<std::uintptr_t>(event.light));
-        } else {
-            logger::info("queue rebuild marked");
-        }
-    }
-
-    g_registry.TickTimeouts();
-
-    if (g_cellState.HasEntered() && !g_cellState.Loaded1s()) {
-        const auto now = NowMs();
-        const auto age = now - g_cellState.EnterMs();
-        if (age >= 1000) {
-            g_cellState.MarkLoaded1s();
-            logger::info("cell loaded after 1 s cell={:08X} interior={} msSinceEnter={}",
-                g_cellState.CellID(), g_cellState.IsInterior(), age);
-        }
-    }
-
-    if (DebugSceneCrossCheckEnabled() && NowMs() - g_lastCrossCheck >= 1000) {
-        g_lastCrossCheck = NowMs();
-        CrossCheckScene();
-    }
-
-    const auto cutoff = NowMs() - 3000;
-    struct BackstopEntry {
-        RE::NiLight* light{};
-        RE::FormID refFormID{};
-        RE::FormID cellID{};
-        std::int64_t firstSeen{};
-    };
-    std::vector<BackstopEntry> due;
-    g_registry.ForEach([&](RE::NiLight* a_light, Entry& a_entry) {
-        if (!a_entry.built && a_entry.state == EntryState::Idle && a_entry.firstSeen <= cutoff
-            && !a_entry.backstopLogged) {
-            a_entry.backstopLogged = true;
-            due.push_back({ a_light, a_entry.refFormID, a_entry.cellID, a_entry.firstSeen });
-        }
-    });
-    for (const auto& entry : due) {
-        logger::info("registered light not built after 3 s ptr={:x} ref={:08X} cell={:08X} firstSeen={} ageMs={}",
-            reinterpret_cast<std::uintptr_t>(entry.light),
-            entry.refFormID,
-            entry.cellID,
-            entry.firstSeen,
-            NowMs() - entry.firstSeen);
     }
 }
 
@@ -992,31 +894,10 @@ void RunCollect(PendingJob a_job) {
     }
 }
 
-bool SubmitCollectDue() {
-    const auto now = NowMs();
-    std::vector<std::pair<RE::NiLight*, std::uint32_t>> due;
-    g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
-        if (a_entry.state == EntryState::Built || a_entry.state == EntryState::Requested ||
-            a_entry.state == EntryState::Collected)
-            return;
-        if (now < a_entry.nextBuildAttempt) return;
-        if (!((g_cellState.Loaded1s() && a_entry.cellID == g_cellState.CellID()) || (now - a_entry.firstSeen >= 3000)))
-            return;
-        due.emplace_back(a_light, a_entry.generation);
-    });
-    for (const auto& [light, generation] : due) {
-        PendingJob job{};
-        if (g_registry.RequestCollect(light, generation, job)) {
-            SKSE::GetTaskInterface()->AddTask([job = std::move(job)]() mutable { RunCollect(std::move(job)); });
-            return true;
-        }
-    }
-    return false;
-}
 bool RenderCollected() {
     std::vector<std::pair<RE::NiLight*, std::uint32_t>> candidates;
     g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
-        if (a_entry.state == EntryState::Collected) {
+        if (a_entry.state == BuildState::Collected) {
             candidates.emplace_back(a_light, a_entry.generation);
         }
     });
@@ -1078,9 +959,70 @@ bool RenderCollected() {
 
 } // namespace
 
-bool BuildOne() {
-    SubmitCollectDue();
-    return RenderCollected();
+void OnGameFrame(float a_delta) {
+    const auto frame = g_frameCounter.fetch_add(1) + 1;
+    (void)a_delta;
+
+    if (!g_featureEnabled.load() || g_failed.load()) return;
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (player == nullptr) return;
+
+    if (DebugSceneCrossCheckEnabled() && NowMs() - g_lastCrossCheck >= 1000) {
+        g_lastCrossCheck = NowMs();
+        CrossCheckScene();
+    }
+
+    struct Candidate {
+        RE::NiLight* light{};
+        std::uint32_t generation{};
+        BuildState state{};
+        std::uint64_t dirtyFrame{};
+        float dirtyTime{};
+        std::int64_t nextAttempt{};
+        RE::FormID refFormID{};
+        RE::NiPoint3 position{};
+    };
+
+    std::vector<Candidate> candidates;
+    g_registry.ForEach([&](RE::NiLight* light, const Entry& entry) {
+        if (entry.state == BuildState::Pending || entry.state == BuildState::Settling ||
+            entry.state == BuildState::Failed) {
+            candidates.push_back({ light, entry.generation, entry.state, entry.lastDirtyFrame,
+                entry.lastDirtyTime, entry.nextBuildAttempt, entry.refFormID, entry.position });
+        }
+    });
+
+    const auto playerPos = player->GetPosition();
+    const float now = NowSeconds();
+    const float maxDistSq = 4096.0f * 4096.0f;
+
+    for (const auto& c : candidates) {
+        if (c.state == BuildState::Failed && NowMs() < c.nextAttempt) continue;
+
+        auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(c.refFormID);
+        if (ref == nullptr) continue;
+        auto* ni = ref->Get3D();
+        auto* cell = ref->GetParentCell();
+        if (ni == nullptr || cell == nullptr || !cell->IsAttached()) continue;
+
+        const auto dx = c.position.x - playerPos.x;
+        const auto dy = c.position.y - playerPos.y;
+        const auto dz = c.position.z - playerPos.z;
+        if (dx * dx + dy * dy + dz * dz > maxDistSq) continue;
+
+        if (c.state == BuildState::Pending) {
+            if (!g_registry.MarkSettling(c.light, c.generation)) continue;
+        }
+
+        if (frame - c.dirtyFrame < 3) continue;
+        if (now - c.dirtyTime < g_settleSeconds.load()) continue;
+
+        PendingJob job{};
+        if (g_registry.RequestCollect(c.light, c.generation, job)) {
+            RunCollect(std::move(job));
+            return;
+        }
+    }
 }
 
 bool SceneWorkAllowed() {
@@ -1146,7 +1088,7 @@ void FrameTick() {
 
     if (g_registry.Size() == 0) return;
 
-    BuildOne();
+    RenderCollected();
 
     g_cubeDepthMap.UpdatePreviews(uiOpen, g_selectedLight.load(), g_contrast.load());
 }
@@ -1212,8 +1154,7 @@ void OnPostPostLoad() {
         return;
     }
     Events::EnsureSinkRegistered();
-    Start();
-    logger::info("post-post-load: hooks and stage1 worker ready");
+        logger::info("post-post-load: hooks ready");
 }
 
 void OnDataLoaded() {
