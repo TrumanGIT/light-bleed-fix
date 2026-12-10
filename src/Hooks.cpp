@@ -35,7 +35,7 @@ struct ScopedDisableGuard {
 std::string ExclusionWhy(std::uint32_t a_flags, bool a_bleedFlag) {
     std::string why;
     if (!a_bleedFlag) {
-        why += "bit15 clear";
+        why += "bleedFix clear";
     }
 
     const auto exclusions = a_flags & LBF::kLighExcludeMask;
@@ -183,7 +183,7 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
         const bool overlayInit = LBF::IsOverlayInitialised(light);
 
         logger::info(
-            "CreatePointLight ligh={:08X} ref={:08X} flags={:X} bit15={} excluded={} why={} thread={} overlayInit={} "
+            "CreatePointLight ligh={:08X} ref={:08X} flags={:X} bleedFix={} excluded={} why={} thread={} overlayInit={} "
             "arrival={} cell={:08X}",
             a_ligh->GetFormID(), a_ref->GetFormID(), flags, bleedFlag ? "true" : "false", excluded ? "true" : "false",
             why, GetCurrentThreadId(), overlayInit ? "true" : "false", ArrivalText(), Manager::g_cellState.CellID());

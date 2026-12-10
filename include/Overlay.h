@@ -9,8 +9,8 @@
 
 namespace LBF {
 
-    // Light Bleed Fix uses bit 15 everywhere (free in vanilla, CS, Open Shaders, Light Placer)
-    inline constexpr std::uint32_t kBleedFixBit = 1u << 15;
+    // Light Bleed Fix uses bit 16 everywhere (free in vanilla, CS, Open Shaders, Light Placer)
+    inline constexpr std::uint32_t kBleedFixBit = 1u << 16;
 
     // LIGH record DATA flags
     inline constexpr std::uint32_t kLighBleedFixFlag = kBleedFixBit;

@@ -7,7 +7,7 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
 ## Setup
 
 - Plugin `lightbleedfixtestcell.esp` active; run `coc dlc2rrholdingcell` from the main menu.
-- Test light: flag `1 << 15`, sitting between 3 solid walls and 1 wall with holes
+- Test light: flags `0x10001` (bit 0 plus bit 16), sitting between 3 solid walls and 1 wall with holes
   (`ApoParWall01`, +X side).
 - Capture the SKSE log; keep plugin logging at verbose enough to see registration, cell-enter,
   threshold, backstop, enable/disable, and removal lines.
@@ -18,7 +18,7 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
   - one sink registration line (and a skip line if the data-loaded path fires again);
   - cell-enter lines: cell form ID, `IsInteriorCell()`, timestamp/ms;
   - `cell loaded after 1 s` lines with the cell ID, interior flag, and ms since enter;
-  - `CreatePointLight` lines: LIGH form ID, ref form ID, record flags, bit 15, exclusion and
+  - `CreatePointLight` lines: LIGH form ID, ref form ID, record flags, bleedFix bit, exclusion and
     why, thread ID, overlay initialised bit, `arrival=...` (number, or `no cell enter`), and
     cell form ID;
   - `AddLight` lines: light pointer, `ref=00000000` (AddLight runs inside CreatePointLight
@@ -135,17 +135,17 @@ For each flagged test-light creation, the line must include:
 - LIGH form ID (the `TESObjectLIGH` record);
 - ref form ID (the `TESObjectREFR`);
 - record flags in hex;
-- bit 15 true/false;
+- bleedFix bit true/false;
 - excluded true/false and the exclusion/why string (`negative`, `spotShadow`, `hemiShadow`,
-  `omniShadow`, or `ok`/`bit15 clear`);
+  `omniShadow`, or `ok`/`bleedFix clear`);
 - thread ID;
 - overlay initialised bit (`1 << 8`) true/false — order-dependent: true if our hook is the outer
   Detours hook, false if CS's hook is outer;
 - ms since the last cell-enter and the current cell ID.
 
-Unflagged or excluded lights must still log with `why="bit15 clear"` or
+Unflagged or excluded lights must still log with `why="bleedFix clear"` or
 `why="exclusions=..."` and must not register. The flagged test light should log
-`bit15=true`, `excluded=false`, register once, and grow the registry by 1; the backstop logs it
+`bleedFix=true`, `excluded=false`, register once, and grow the registry by 1; the backstop logs it
 once after 3 s.
 
 Pass: the flagged test light appears once, registers once, and the line contains every field
@@ -165,7 +165,7 @@ DebugSceneCrossCheck=1
 When enabled, the Stage 1 worker checks once per second. It reads the ShadowSceneNode lists
 at `+0x130` (count `+0x140`) and `+0x148` (count `+0x158`), resolves each BSLight's NiLight
 at `BSLight+0x48`, and compares those pointers with the registry. Only flagged scene lights
-(runtime flag/marker, or LIGH record bit 15 without the exclusion bits) are reported as
+(runtime flag/marker, or LIGH record bleedFix bit without the exclusion bits) are reported as
 `scene-not-registered`; unflagged scene lights are ignored. It logs:
 
 - `cross-check registered-not-in-scene ptr=...` for registered lights absent from both lists;
