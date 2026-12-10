@@ -1,13 +1,14 @@
-# Light Bleed Fix
+﻿# Light Bleed Fix
 
 Experimental SKSE plugin for The Elder Scrolls V: Skyrim Special Edition, Anniversary
 Edition, and VR.
 
-The goal is to fix light bleed by occluding flagged lights behind geometry. Stage 1 only
-tracks lights and cell entries; occlusion, the light cube, and the shader edit are not
-active yet. The plugin logs what it finds and changes nothing on screen.
+The goal is to fix light bleed by occluding flagged lights behind geometry. Stage 1 tracks
+lights and cell entries. Stage 2 builds an 8-light, 256-pixel cube map on the Present tick
+(the engine renderer's swap chain), with a preview page; the shader edit and occlusion apply
+are still out of scope.
 
-Status: early development, not validated in game.
+Status: Stage 2 implemented but not built or validated in game. The user builds and tests.
 
 ## Requirements
 
@@ -41,11 +42,13 @@ Before building, update these if you change the plugin identity:
 
 ## Layout
 
-- `src/` and `include/`: Stage 1 implementation — light registry, hooks, and cell-enter
-  tracking
+- `src/` and `include/`: light registry, hooks, cell-enter tracking, the Stage 2
+  `CubeDepthMap` (TextureCubeArray cube, collection, previews), and the Present hook
 - `Shaders/Lighting.hlsl.orig`: unmodified copy of the Community Shaders `Lighting.hlsl`
   baseline; no shader edits are committed yet
 - `docs/DESIGN.md`: design notes, address mapping, and contracts
 - `docs/STAGE1_TEST.md`: Stage 1 test plan (logging only)
+- `docs/STAGE2_TEST.md`: Stage 2 test plan (cube build on Present, previews, threads)
+- `Shaders/LightBleedFix/CubeDepthMap.hlsl`: cube depth + preview shaders, compiled at runtime
 
 Built on the QTR SKSE template.

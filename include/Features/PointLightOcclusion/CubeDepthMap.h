@@ -1,0 +1,112 @@
+﻿#pragma once
+
+#include <array>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <winrt/base.h>
+
+struct ID3D11Buffer;
+struct ID3D11DepthStencilState;
+struct ID3D11DepthStencilView;
+struct ID3D11InputLayout;
+struct ID3DBlob;
+struct ID3D11PixelShader;
+struct ID3D11RasterizerState;
+struct ID3D11RenderTargetView;
+struct ID3D11SamplerState;
+struct ID3D11ShaderResourceView;
+struct ID3D11Texture2D;
+struct ID3D11VertexShader;
+
+namespace RE { class NiLight; }
+
+namespace Manager { struct Entry; }
+
+constexpr std::uint32_t kCubeFaces = 6;
+constexpr std::uint32_t kCubeMaxLights = 8;
+constexpr std::uint32_t kCubeMaxLayers = kCubeMaxLights * kCubeFaces;
+
+class CubeDepthMap
+{
+public:
+    struct BuildResult
+    {
+        bool success = false;
+        std::uint32_t slot = 0;
+        std::uint32_t shapes = 0;
+        std::uint32_t tris = 0;
+        std::uint32_t skippedNotTri = 0;
+        std::uint32_t skippedOutside = 0;
+        std::uint32_t skippedNoRenderer = 0;
+        std::uint32_t skippedSkinned = 0;
+        std::uint32_t skippedAlpha = 0;
+        std::uint32_t skippedTooManyIndices = 0;
+        float builtRadius = 0.0f;
+        std::int64_t ms = 0;
+    };
+
+    BuildResult BuildLight(RE::NiLight* a_light, const Manager::Entry& a_entry);
+    void UpdatePreviews(bool a_uiOpen, RE::NiLight* a_selected, float a_contrast);
+    void ReleasePreviews();
+    ID3D11ShaderResourceView* GetPreviewSRV(std::uint32_t a_face) const;
+    bool IsReady() const { return initialized; }
+    std::uint32_t GetMaxLights() const { return maxLights; }
+    std::uint32_t GetCubeSize() const { return cubeSize; }
+    void Configure(std::uint32_t a_maxLights, std::uint32_t a_cubeSize);
+
+private:
+    struct TempShape
+    {
+        winrt::com_ptr<ID3D11Buffer> vertexBuffer;
+        winrt::com_ptr<ID3D11Buffer> indexBuffer;
+        std::uint32_t indexCount = 0;
+    };
+
+    bool EnsureResources();
+    bool EnsurePreviewTextures();
+    bool CompileShader(const std::string& a_path, const char* a_entry, const char* a_profile, ID3D11Device* a_device,
+        ID3D11VertexShader** a_vertexShader, ID3D11PixelShader** a_pixelShader, ID3DBlob** a_blob = nullptr);
+    void CreateCubeResources();
+    void CreateLayerSRVs(std::uint32_t a_slot);
+    void ReleaseSlot(RE::NiLight* a_light);
+    std::uint32_t AcquireSlot(RE::NiLight* a_light);
+    void MarkPreviewsDirty() { previewValid = false; }
+
+    bool RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightPosition, float a_radius,
+        const std::vector<TempShape>& a_shapes);
+    bool RenderPreviews(std::uint32_t a_slot, float a_contrast);
+
+    std::uint32_t maxLights = kCubeMaxLights;
+    std::uint32_t cubeSize = 256;
+    bool initialized = false;
+
+    winrt::com_ptr<ID3D11Texture2D> cubeTexture;
+    std::array<winrt::com_ptr<ID3D11DepthStencilView>, kCubeMaxLayers> faceDSVs;
+    winrt::com_ptr<ID3D11ShaderResourceView> cubeSRV;
+    winrt::com_ptr<ID3D11DepthStencilState> depthState;
+    winrt::com_ptr<ID3D11RasterizerState> rasterState;
+    winrt::com_ptr<ID3D11Buffer> faceCB;
+    winrt::com_ptr<ID3D11VertexShader> depthVS;
+    winrt::com_ptr<ID3D11PixelShader> depthPS;
+    winrt::com_ptr<ID3D11VertexShader> previewVS;
+    winrt::com_ptr<ID3D11PixelShader> previewPS;
+    winrt::com_ptr<ID3D11InputLayout> depthInputLayout;
+    winrt::com_ptr<ID3D11SamplerState> previewSampler;
+    winrt::com_ptr<ID3D11Buffer> previewCB;
+
+    std::array<std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kCubeFaces>, kCubeMaxLights> slotSRVs;
+    std::array<RE::NiLight*, kCubeMaxLights> slotOwner{};
+
+    std::array<winrt::com_ptr<ID3D11Texture2D>, kCubeFaces> previewTextures;
+    std::array<winrt::com_ptr<ID3D11RenderTargetView>, kCubeFaces> previewRTVs;
+    std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kCubeFaces> previewSRVs;
+
+    RE::NiLight* previewLight = nullptr;
+    float previewContrast = 0.0f;
+    bool previewValid = false;
+
+    std::mutex slotMutex;
+};

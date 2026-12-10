@@ -1,4 +1,4 @@
-# Light Bleed Fix — Design (Part 1)
+﻿# Light Bleed Fix — Design (Part 1)
 
 Status legend: **READ** = read in repo source or Ghidra; **GUESSED** = inference not verified;
 **TESTED** = only if the user reported running it (nothing has been).
@@ -390,6 +390,75 @@ docs/STAGE1_TEST.md                    Stage 1 test procedures
 
 1. After the new `LightBleedFix.hlsli` is compiled into the point-light pass, are t38/t39 still
    free in the actual technique permutation? (The baseline audit says yes; re-verify in the build.)
-2. Can `SKSEMenuFramework.h` draw a texture (ImGui image)?
+2. Resolved: yes — `ImGuiMCP::Image` exists. `ImTextureID` is `void*` and the header does not
+   establish the pointed-to type; the D3D11 backend contract (SRV) is inferred and logged once
+   (see §14).
 3. Should the shared flag constants live in the relight mod's header or a third header both
    include?
+
+---
+
+## 14. Stage 2 — Present-tick cube build (implemented, not built)
+
+**Decision: hook Present, not the worker.** `Manager::InstallPresentHook()` runs at kDataLoaded,
+reads `IDXGISwapChain::Present` from the swap chain vtable (index 8) and detours it with
+`clib_utilsQTR::write_prologue_hook`. `Manager::FrameTick()` runs before the original Present.
+The device, immediate context, and swap chain come from
+`RE::BSGraphics::Renderer::GetSingleton()->data` (`forwarder`, `context`,
+`renderWindows[0].swapChain`); no `Globals.h` / `Utils/D3D.h`.
+
+**Thread.** The main-thread id is captured at kDataLoaded (SKSE messages are delivered on the main
+thread). Each Present logs its tid for the first three calls and compares it to that captured id.
+The first flagged `CreatePointLight` tid is logged once for comparison. `AddLight` is explicitly
+not used for the check: it also runs on loader threads (e.g. 29072). On mismatch the plugin logs
+an error, sets `g_failed`, skips scene work, and still calls the original Present.
+
+**FrameTick.** Immediate return when `g_failed`, the feature is disabled, or the registry is empty
+(only a dangling-selection cleanup when empty). No scene-graph work when the player, parent cell,
+or player 3D is null (loading/teleport guard). It drains the queue (Remove frees the slot and
+clears/releases previews for the selected light; Rebuild requests a rebuild), honors one
+rebuild request, and builds at most one eligible light per tick. Eligibility:
+`!built && (cell Loaded1s && cellID == current || now - firstSeen >= 3000)`, with a 1 s retry
+delay after a failed attempt.
+
+**Build.** `BuildLight` takes a `NiPointer<NiLight>` under the registry lock (so removal cannot
+free it), snapshots the entry, and builds outside the lock. Collection skips disabled refs,
+non-Static bases, non-TriShapes, outside-light-bounds geometries, missing renderer data, skinned
+meshes, alpha-property meshes (which is what skips the alpha-tested lattice), and shapes with
+> 0xFFFF indices. Geometry is copied to temporary GPU buffers with world positions relative to the
+light and 16-bit indices, the 6 faces are rendered into the slot's 6 layers, and everything is
+released. The old `ScopedState` guard (old `CubeDepthMap.cpp` ~80-135) wraps all D3D work.
+Any HRESULT failure sets `g_failed` and stops building; the game is not crashed.
+
+**Cube/slots.** One TextureCubeArray: 8 slots x 256 px per face, R32_TYPELESS, 48 D32_FLOAT
+DSVs (8 x 6), R32_FLOAT TEXTURECUBEARRAY SRV. First free slot; freed on Remove (hook and queue);
+all 8 in use logs and skips. No nearest selection (Stage 4). The old face matrices/orientation,
+R32_TYPELESS/D32_FLOAT/R32_FLOAT choices, and `RebuildGeometry` logic are ported.
+
+**Previews.** Six RGBA256 textures per selection, generated from the R32 cube layers by a small
+preview PS using the old contrast remap. They are created lazily, rendered only while the UI is
+open and a light is selected, and regenerated on selection/rebuild/contrast change. They are
+released after the last drawing frame (one UI-stall frame) and on removal/pre-load. They are UI
+resources, not scene state, so the "store nothing" rule is unaffected. The old geometry is not
+retained, which is why previews sample the cube layers instead of re-drawing vertices.
+
+**ImTextureID check.** `SKSEMenuFramework.h` only has `typedef void* ImTextureID` and an opaque
+`LoadTexture` function pointer; no D3D11 types, no notes. Upstream usage passes `LoadTexture` to
+`ImGui::Image`; the ImGui D3D11 backend contract is that `ImTextureID` holds an
+`ID3D11ShaderResourceView*`. The header itself does not establish the type, so the plugin passes
+the SRV (implicit conversion to `void*`) and logs the assumption once. This is reported as an
+inference from the backend contract, not a framework-documented guarantee.
+
+**Kept/removed.** The CreatePointLight stale-entry erase is kept (a create at a registered
+pointer is a new light; unflagged means the old entry is stale). The AddLight erase stays removed.
+Upsert still handles pointer reuse in CreatePointLight.
+
+**Out of scope for Stage 2:** any edit to `Lighting.hlsl` or `LightBleedFix.hlsli`, t38/t39
+texture binds, rebuild-on Enable/Disable, nearest-8 selection, and alpha-tested/lattice support.
+
+**New/changed files.** `include/Features/PointLightOcclusion/CubeDepthMap.h`,
+`src/Features/PointLightOcclusion/CubeDepthMap.cpp`,
+`Shaders/LightBleedFix/CubeDepthMap.hlsl`, `LightBleedFix.ini`,
+`docs/STAGE2_TEST.md`; `Manager.h/.cpp` (Entry fields, FrameTick, slots, Present hook, page,
+settings), `Hooks.cpp` (slot release on remove, first flagged CreatePointLight tid),
+`CMakeLists.txt` (shader/INI copy when the game/mods folders are set).

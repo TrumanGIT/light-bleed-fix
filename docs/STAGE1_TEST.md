@@ -184,6 +184,7 @@ light is removed.
 
 ## Notes
 
+- Disable hook target: `0x1402EC7E0` (`TESObjectREFR::Disable()`, no bool). `0x1402ECDA0` is `ResetInventory(bool)` and is intentionally not hooked.
 - If a cell-enter line is missing for a load or a move, check whether the sink was skipped as
   "already registered" — the guard must not suppress a legitimate new cell entry, only duplicate
   registration.

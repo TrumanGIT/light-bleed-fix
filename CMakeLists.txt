@@ -94,4 +94,23 @@ set(steam_owrt_output false)
 set(steam_mods_output true)
 set(lorerim_mods_output false)
 set(lorerim3_mods_output true)
+if(DEFINED ENV{SKYRIM_FOLDER})
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$ENV{SKYRIM_FOLDER}/Data/Shaders/LightBleedFix"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/LightBleedFix/CubeDepthMap.hlsl"
+            "$ENV{SKYRIM_FOLDER}/Data/Shaders/LightBleedFix/CubeDepthMap.hlsl"
+        COMMENT "Copying CubeDepthMap.hlsl to game Data/Shaders"
+        VERBATIM)
+endif()
+
+if(DEFINED ENV{SKYRIM_MODS_FOLDER})
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/LightBleedFix.ini"
+            "$ENV{SKYRIM_MODS_FOLDER}/LightBleedFix/SKSE/Plugins/LightBleedFix.ini"
+        COMMENT "Copying LightBleedFix.ini next to the plugin"
+        VERBATIM)
+endif()
+
 automaticGameFolderOutput(wildlander_output, steam_owrt_output, steam_mods_output lorerim_mods_output lorerim3_mods_output)

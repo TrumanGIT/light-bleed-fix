@@ -1,4 +1,4 @@
-#include "Manager.h"
+﻿#include "Manager.h"
 
 #include <Windows.h>
 #include <string>
@@ -9,10 +9,19 @@
 #include "Events.h"
 #include "Hooks.h"
 #include "Overlay.h"
+#include "SKSEMenuFramework.h"
+#include "clibqtrutils/hooks.h"
 #include "RE/B/BSShaderManager.h"
 #include "RE/P/PlayerCharacter.h"
+#include "RE/R/Renderer.h"
 #include "RE/S/ShadowSceneNode.h"
 #include "RE/T/TESObjectCELL.h"
+
+#include <atomic>
+#include <cstdio>
+#include <exception>
+#include <format>
+#include <string>
 
 namespace Manager {
 namespace {
@@ -131,6 +140,195 @@ void CrossCheckScene() {
 
 } // namespace
 
+namespace {
+
+using PresentFn = HRESULT (__stdcall*)(REX::W32::IDXGISwapChain*, UINT, UINT);
+
+PresentFn g_presentOriginal = nullptr;
+std::atomic<bool> g_presentInstalled{ false };
+std::atomic<bool> g_presentThreadBad{ false };
+std::atomic<int> g_presentCalls{ 0 };
+std::uint64_t g_lastUIFrames = 0;
+int g_uiStalled = 0;
+bool t_inFrameTick = false;
+
+void WriteIniString(const char* a_key, const char* a_value) {
+    WritePrivateProfileStringA("LightBleedFix", a_key, a_value, IniPath().c_str());
+}
+
+void SaveIni() {
+    WriteIniString("Enabled", Manager::g_featureEnabled.load() ? "1" : "0");
+    WriteIniString("DebugSceneCrossCheck", DebugSceneCrossCheckEnabled() ? "1" : "0");
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetMaxLights());
+    WriteIniString("MaxLights", buffer);
+    std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetCubeSize());
+    WriteIniString("CubeSize", buffer);
+    std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_contrast.load());
+    WriteIniString("Contrast", buffer);
+    logger::info("[LBF] INI saved {}", IniPath());
+}
+
+void LoadSettings() {
+    const auto path = IniPath();
+    Manager::g_featureEnabled.store(GetPrivateProfileIntA("LightBleedFix", "Enabled", 1, path.c_str()) != 0);
+    Manager::g_contrast.store(static_cast<float>(GetPrivateProfileFloatA("LightBleedFix", "Contrast", 1.0f, path.c_str())));
+    const auto maxLights = static_cast<std::uint32_t>(
+        GetPrivateProfileIntA("LightBleedFix", "MaxLights", 8, path.c_str()));
+    const auto cubeSize = static_cast<std::uint32_t>(
+        GetPrivateProfileIntA("LightBleedFix", "CubeSize", 256, path.c_str()));
+    Manager::g_cubeDepthMap.Configure(maxLights, cubeSize);
+    logger::info("[LBF] settings enabled={} contrast={:.2f} maxLights={} cubeSize={}",
+        Manager::g_featureEnabled.load(), Manager::g_contrast.load(),
+        Manager::g_cubeDepthMap.GetMaxLights(), Manager::g_cubeDepthMap.GetCubeSize());
+}
+
+void __stdcall DrawLightBleedPage() {
+    if (!SKSEMenuFramework::IsInstalled()) {
+        ImGuiMCP::Text("SKSEMenuFramework is not installed");
+        return;
+    }
+
+    bool enabled = Manager::g_featureEnabled.load();
+    if (ImGuiMCP::Checkbox("Enable Light Bleed Fix", &enabled)) {
+        Manager::g_featureEnabled.store(enabled);
+        WriteIniString("Enabled", enabled ? "1" : "0");
+    }
+
+    ImGuiMCP::Separator();
+    ImGuiMCP::Text("Registered lights (%d)", static_cast<int>(Manager::g_registry.Size()));
+
+    std::vector<Manager::RegistryEntry> entries;
+    Manager::Snapshot(entries);
+
+    if (ImGuiMCP::BeginTable("##LBFLights", 9, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+        ImGuiMCP::TableSetupColumn("FormID");
+        ImGuiMCP::TableSetupColumn("Ref");
+        ImGuiMCP::TableSetupColumn("Radius");
+        ImGuiMCP::TableSetupColumn("Built");
+        ImGuiMCP::TableSetupColumn("Slot");
+        ImGuiMCP::TableSetupColumn("Shapes");
+        ImGuiMCP::TableSetupColumn("Tris");
+        ImGuiMCP::TableSetupColumn("Ms");
+        ImGuiMCP::TableSetupColumn("Actions");
+
+        for (const auto& entry : entries) {
+            ImGuiMCP::TableNextRow();
+            const bool selected = Manager::g_selectedLight.load() == entry.light;
+
+            ImGuiMCP::TableNextColumn();
+            if (ImGuiMCP::Selectable(std::format("{:08X}##{:016X}",
+                static_cast<std::uint32_t>(entry.entry.lighFormID),
+                reinterpret_cast<std::uintptr_t>(entry.light)).c_str(), selected)) {
+                Manager::g_selectedLight.store(entry.light);
+            }
+
+            ImGuiMCP::TableNextColumn();
+            ImGuiMCP::Text("%08X", static_cast<std::uint32_t>(entry.entry.refFormID));
+
+            ImGuiMCP::TableNextColumn();
+            ImGuiMCP::Text("%.1f", entry.entry.built ? entry.entry.builtRadius : entry.entry.radius);
+
+            ImGuiMCP::TableNextColumn();
+            ImGuiMCP::Text("%s", entry.entry.built ? "yes" : "no");
+
+            ImGuiMCP::TableNextColumn();
+            if (entry.entry.built) {
+                ImGuiMCP::Text("%u", entry.entry.cubeSlot);
+            } else {
+                ImGuiMCP::Text("-");
+            }
+
+            ImGuiMCP::TableNextColumn();
+            ImGuiMCP::Text("%u", entry.entry.shapes);
+
+            ImGuiMCP::TableNextColumn();
+            ImGuiMCP::Text("%u", entry.entry.tris);
+
+            ImGuiMCP::TableNextColumn();
+            if (entry.entry.built) {
+                ImGuiMCP::Text("%lld", static_cast<long long>(entry.entry.builtMs));
+            } else {
+                ImGuiMCP::Text("-");
+            }
+
+            ImGuiMCP::TableNextColumn();
+            if (ImGuiMCP::Button("Rebuild")) {
+                Manager::g_selectedLight.store(entry.light);
+                Manager::g_rebuildRequested.store(true);
+            }
+        }
+
+        ImGuiMCP::EndTable();
+    }
+
+    ImGuiMCP::Separator();
+    float contrast = Manager::g_contrast.load();
+    if (ImGuiMCP::SliderFloat("Contrast", &contrast, 0.2f, 3.0f, "%.2f")) {
+        Manager::g_contrast.store(contrast);
+    }
+
+    if (Manager::g_selectedLight.load() != nullptr) {
+        ImGuiMCP::Text("Faces");
+        static bool textureAssumptionLogged = false;
+        for (std::uint32_t face = 0; face < 6; ++face) {
+            auto* srv = Manager::g_cubeDepthMap.GetPreviewSRV(face);
+            if (srv != nullptr) {
+                if (!textureAssumptionLogged) {
+                    logger::info("[LBF] ImTextureID assumption: ImGuiMCP::Image receives an ID3D11ShaderResourceView* (void*); SKSEMenuFramework.h does not establish the pointed-to type");
+                    textureAssumptionLogged = true;
+                }
+                ImGuiMCP::Image(srv, ImVec2(128.0f, 128.0f));
+            } else {
+                ImGuiMCP::Text("face %u: no preview", face);
+            }
+            if (face < 5) {
+                ImGuiMCP::SameLine();
+            }
+        }
+    } else {
+        ImGuiMCP::Text("Select a light to see its cube faces.");
+    }
+
+    ImGuiMCP::Separator();
+    if (ImGuiMCP::Button("Save INI")) {
+        SaveIni();
+        ImGuiMCP::Text("Saved");
+    }
+
+    Manager::g_uIFrames.fetch_add(1);
+}
+
+HRESULT __stdcall PresentHook(REX::W32::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a_flags) {
+    const auto tid = GetCurrentThreadId();
+    const auto call = g_presentCalls.fetch_add(1) + 1;
+    if (call <= 3) {
+        logger::info("[LBF] Present call={} thread={}", call, tid);
+    }
+
+    if (Manager::g_mainThreadId.load() != 0 && tid != g_mainThreadId.load()) {
+        if (!g_presentThreadBad.exchange(true)) {
+            logger::error("[LBF] Present thread {} != main thread {}; disabling scene work", tid,
+                Manager::g_mainThreadId.load());
+        }
+        Manager::g_failed.store(true);
+        return g_presentOriginal != nullptr ? g_presentOriginal(a_swapChain, a_sync, a_flags) : S_OK;
+    }
+
+    try {
+        Manager::FrameTick();
+    } catch (const std::exception& e) {
+        logger::error("[LBF] FrameTick exception: {}", e.what());
+        Manager::g_failed.store(true);
+    } catch (...) {
+        logger::error("[LBF] FrameTick unknown exception");
+        Manager::g_failed.store(true);
+    }
+    return g_presentOriginal != nullptr ? g_presentOriginal(a_swapChain, a_sync, a_flags) : S_OK;
+}
+
+} // namespace
+
 bool Registry::Register(RE::NiLight* a_light, Entry&& a_entry) {
     if (a_light == nullptr) {
         return false;
@@ -171,6 +369,35 @@ bool Registry::Contains(RE::NiLight* a_light) const {
     }
     std::lock_guard<std::mutex> lock(mutex);
     return entries.find(a_light) != entries.end();
+}
+
+bool Registry::Get(RE::NiLight* a_light, Entry& a_out) const {
+    if (a_light == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = entries.find(a_light);
+    if (it == entries.end()) {
+        return false;
+    }
+    a_out = it->second;
+    return true;
+}
+
+bool Registry::Update(RE::NiLight* a_light, const Entry& a_entry) {
+    if (a_light == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = entries.find(a_light);
+    if (it == entries.end()) {
+        return false;
+    }
+    if (it->second.firstSeen != a_entry.firstSeen || it->second.refFormID != a_entry.refFormID) {
+        return false;
+    }
+    it->second = a_entry;
+    return true;
 }
 
 RE::FormID Registry::CellID(RE::NiLight* a_light) const {
@@ -391,7 +618,201 @@ void Tick() {
     }
 }
 
+void Manager::Snapshot(std::vector<RegistryEntry>& a_out) {
+    a_out.clear();
+    g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
+        a_out.push_back(RegistryEntry{ a_light, a_entry });
+    });
+}
+
+bool Manager::GetEntry(RE::NiLight* a_light, Entry& a_out) const {
+    return g_registry.Get(a_light, a_out);
+}
+
+bool Manager::UpdateBuilt(RE::NiLight* a_light, const Entry& a_entry) {
+    return g_registry.Update(a_light, a_entry);
+}
+
+bool Manager::BuildOne() {
+    RE::NiPointer<RE::NiLight> keep;
+    Entry entry;
+    bool found = false;
+    const auto now = NowMs();
+
+    g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
+        if (found) return;
+        if (a_entry.built || now < a_entry.nextBuildAttempt) return;
+        const bool eligible = (g_cellState.Loaded1s() && a_entry.cellID == g_cellState.CellID()) ||
+            (now - a_entry.firstSeen >= 3000);
+        if (!eligible) return;
+        keep = a_light;
+        entry = a_entry;
+        found = true;
+    });
+
+    if (!found) return false;
+
+    const auto result = g_cubeDepthMap.BuildLight(keep.get(), entry);
+    if (!result.success) {
+        Entry failed = entry;
+        failed.nextBuildAttempt = NowMs() + 1000;
+        g_registry.Update(keep.get(), failed);
+        return false;
+    }
+
+    Entry done = entry;
+    done.built = true;
+    done.rebuildRequested = false;
+    done.cubeSlot = result.slot;
+    done.builtPosition = keep.get()->world.translate;
+    done.builtRadius = result.builtRadius;
+    done.builtMs = result.ms;
+    done.shapes = result.shapes;
+    done.tris = result.tris;
+    done.nextBuildAttempt = 0;
+
+    if (!g_registry.Update(keep.get(), done)) {
+        g_cubeDepthMap.ReleaseSlot(keep.get());
+        return false;
+    }
+
+    logger::info("cube built ptr={:x} ref={:08X} slot={} pos=({},{},{}) radius={} shapesCollected={} "
+        "skipped(notTri={} outside={} noRenderer={} skinned={} alpha={} tooManyIndices={}) tris={} ms={}",
+        reinterpret_cast<std::uintptr_t>(keep.get()), done.refFormID, result.slot,
+        done.builtPosition.x, done.builtPosition.y, done.builtPosition.z, result.builtRadius,
+        result.shapes, result.skippedNotTri, result.skippedOutside, result.skippedNoRenderer,
+        result.skippedSkinned, result.skippedAlpha, result.skippedTooManyIndices, result.tris, result.ms);
+    return true;
+}
+
+bool Manager::SceneWorkAllowed() {
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (player == nullptr) return false;
+    if (player->GetParentCell() == nullptr) return false;
+    if (player->Get3D() == nullptr) return false;
+    return true;
+}
+
+void Manager::FrameTick() {
+    if (t_inFrameTick) return;
+    if (g_failed.load()) return;
+    if (!g_featureEnabled.load()) return;
+
+    t_inFrameTick = true;
+    struct TickGuard {
+        ~TickGuard() { t_inFrameTick = false; }
+    } guard;
+
+    const auto uiFrames = g_uIFrames.load();
+    if (uiFrames != g_lastUIFrames) {
+        g_lastUIFrames = uiFrames;
+        g_uiStalled = 0;
+    } else if (g_uiStalled < 2) {
+        ++g_uiStalled;
+    }
+    const bool uiOpen = g_uiStalled == 0;
+
+    if (g_registry.Size() == 0) {
+        if (g_selectedLight.load() != nullptr) {
+            Entry entry{};
+            if (!Manager::GetEntry(g_selectedLight.load(), entry)) {
+                g_selectedLight.store(nullptr);
+                g_cubeDepthMap.ReleasePreviews();
+            }
+        }
+        return;
+    }
+
+    g_cubeDepthMap.UpdatePreviews(uiOpen, g_selectedLight.load(), g_contrast.load());
+
+    if (!SceneWorkAllowed()) return;
+
+    QueueEvent event{};
+    while (g_queue.Pop(event)) {
+        if (event.kind == EventKind::Remove) {
+            g_cubeDepthMap.ReleaseSlot(event.light);
+            if (g_selectedLight.load() == event.light) {
+                g_selectedLight.store(nullptr);
+                g_cubeDepthMap.ReleasePreviews();
+            }
+        } else if (event.kind == EventKind::Rebuild && event.light != nullptr) {
+            RequestRebuild(event.light);
+        }
+    }
+
+    if (g_rebuildRequested.exchange(false)) {
+        auto* selected = g_selectedLight.load();
+        if (selected != nullptr) RequestRebuild(selected);
+    }
+
+    if (g_registry.Size() == 0) return;
+
+    BuildOne();
+
+    g_cubeDepthMap.UpdatePreviews(uiOpen, g_selectedLight.load(), g_contrast.load());
+}
+
+void Manager::RequestRebuild(RE::NiLight* a_light) {
+    if (a_light == nullptr) return;
+    g_registry.ForEach([a_light](RE::NiLight* light, Entry& entry) {
+        if (light != a_light) return;
+        entry.built = false;
+        entry.rebuildRequested = true;
+        entry.nextBuildAttempt = 0;
+    });
+}
+
+void Manager::InstallPresentHook() {
+    if (g_presentInstalled.load()) return;
+
+    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+    if (renderer == nullptr) {
+        logger::error("[LBF] Present hook: renderer singleton unavailable");
+        return;
+    }
+    auto* swapChain = renderer->data.renderWindows[0].swapChain;
+    if (swapChain == nullptr) {
+        logger::error("[LBF] Present hook: swap chain unavailable at kDataLoaded");
+        return;
+    }
+
+    void** vtable = *reinterpret_cast<void***>(swapChain);
+    constexpr std::uint32_t kPresentIndex = 8;
+    const auto original = clib_utilsQTR::write_prologue_hook(
+        reinterpret_cast<std::uintptr_t>(vtable[kPresentIndex]), &PresentHook);
+    if (original == 0) {
+        logger::error("[LBF] Present hook: write_prologue_hook failed");
+        return;
+    }
+
+    g_presentOriginal = reinterpret_cast<PresentFn>(original);
+    g_presentInstalled.store(true);
+    logger::info("[LBF] Present hook installed vtableIndex={} original={:x} thread={}",
+        kPresentIndex, original, GetCurrentThreadId());
+}
+
+void Manager::NoteMainThread() {
+    const auto tid = static_cast<std::int32_t>(GetCurrentThreadId());
+    if (g_mainThreadId.load() == 0) g_mainThreadId.store(tid);
+    logger::info("[LBF] main thread id={}", tid);
+}
+
+void Manager::RegisterPage() {
+    static bool registered = false;
+    if (registered) return;
+
+    using AddSectionItemFn = SKSEMenuFramework::Model::AddSectionItemFunction;
+    auto add = SKSEMenuFramework::Model::Internal::GetFunction<AddSectionItemFn>("AddSectionItem");
+    if (add == nullptr) return;
+
+    std::string path = std::string(SKSEMenuFramework::Model::Internal::key) + "/Light Bleed Fix";
+    add(path.c_str(), &DrawLightBleedPage);
+    registered = true;
+    logger::info("[LBF] Light Bleed Fix page registered path={}", path);
+}
+
 void OnPostPostLoad() {
+    LoadSettings();
     if (!Hooks::Install()) {
         logger::error("hook installation failed; stage1 worker not started");
         return;
@@ -402,12 +823,17 @@ void OnPostPostLoad() {
 }
 
 void OnDataLoaded() {
+    NoteMainThread();
+    InstallPresentHook();
+    RegisterPage();
     Events::EnsureSinkRegistered();
 }
 
 void OnPreLoadGame() {
     g_registry.Clear();
     g_cellState.Reset();
+    g_selectedLight.store(nullptr);
+    g_cubeDepthMap.ReleasePreviews();
     logger::info("pre-load: registry and cell state cleared");
 }
 
@@ -423,6 +849,8 @@ void OnLoadGame() {
 
     g_cellState.ForceNow(cellID, interior);
     logger::info("load game: cell enter forced cell={:08X} interior={} msSinceEnter=0", cellID, interior);
+    InstallPresentHook();
+    RegisterPage();
     Events::EnsureSinkRegistered();
 }
 

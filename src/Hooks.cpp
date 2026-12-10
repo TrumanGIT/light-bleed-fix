@@ -24,6 +24,14 @@ DisableCallerFn g_disableCallerTrampoline = nullptr;
 DisableNoWaitFn g_disableNoWaitTrampoline = nullptr;
 inline thread_local bool g_inDisableHook = false;
 
+struct ScopedDisableGuard {
+    explicit ScopedDisableGuard(bool& a_flag) noexcept : flag(a_flag) { flag = true; }
+    ~ScopedDisableGuard() noexcept { flag = false; }
+    ScopedDisableGuard(const ScopedDisableGuard&) = delete;
+    ScopedDisableGuard& operator=(const ScopedDisableGuard&) = delete;
+    bool& flag;
+};
+
 std::string ExclusionWhy(std::uint32_t a_flags, bool a_bit18) {
     std::string why;
     if (!a_bit18) {
@@ -70,7 +78,7 @@ const char* BaseTypeName(RE::TESObjectREFR* a_ref) {
     return Manager::FormTypeName(type);
 }
 
-void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action) {
+void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action, const char* a_extra = nullptr) {
     if (a_ref == nullptr) {
         return;
     }
@@ -86,18 +94,26 @@ void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action) {
         return;
     }
 
-    logger::info("{} ref={:08X} baseType={} static=true thread={} lightsWithin1000={}",
+    logger::info("{} ref={:08X} baseType={} static=true thread={} lightsWithin1000={}{}",
         a_action, a_ref->GetFormID(), Manager::FormTypeName(type),
-        GetCurrentThreadId(), count);
+        GetCurrentThreadId(), count, a_extra != nullptr ? a_extra : "");
 
     Manager::MarkNearbyDirty(a_ref, true);
 }
 
-std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>* a_entry, void* a_lockOwner, void* a_lockIndex, std::int32_t a_flags) {
+std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>* a_entry, void* a_lockOwner, void* a_lockIndex) {
     RE::NiLight* light = nullptr;
     if (a_entry != nullptr && *a_entry != nullptr) {
         if (auto* bsLight = (*a_entry).get()) {
             light = bsLight->light.get();
+        }
+    }
+
+    if (light != nullptr) {
+        Manager::g_cubeDepthMap.ReleaseSlot(light);
+        if (Manager::g_selectedLight.load() == light) {
+            Manager::g_selectedLight.store(nullptr);
+            Manager::g_cubeDepthMap.ReleasePreviews();
         }
     }
 
@@ -112,7 +128,7 @@ std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>
     if (g_removeLightTrampoline == nullptr) {
         return 0;
     }
-    return g_removeLightTrampoline(a_this, a_entry, a_lockOwner, a_lockIndex, a_flags);
+    return g_removeLightTrampoline(a_this, a_entry, a_lockOwner, a_lockIndex);
 }
 
 RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_params) {
@@ -219,26 +235,26 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
     return light;
 }
 
-void EnableHook(RE::TESObjectREFR* a_this) {
-    LogStaticChange(a_this, "Enable");
+void EnableHook(RE::TESObjectREFR* a_this, bool a_resetInventory) {
+    LogStaticChange(a_this, "Enable", a_resetInventory ? " resetInventory=true" : " resetInventory=false");
     if (g_enableTrampoline != nullptr) {
-        g_enableTrampoline(a_this);
+        g_enableTrampoline(a_this, a_resetInventory);
     }
 }
 
-void DisableHook(RE::TESObjectREFR* a_this, bool a_disable) {
+void DisableHook(RE::TESObjectREFR* a_this) {
     if (g_inDisableHook) {
         if (g_disableTrampoline != nullptr) {
-            g_disableTrampoline(a_this, a_disable);
+            g_disableTrampoline(a_this);
         }
         return;
     }
-    g_inDisableHook = true;
-    LogStaticChange(a_this, a_disable ? "Disable" : "Enable");
+
+    ScopedDisableGuard guard{ g_inDisableHook };
+    LogStaticChange(a_this, "Disable");
     if (g_disableTrampoline != nullptr) {
-        g_disableTrampoline(a_this, a_disable);
+        g_disableTrampoline(a_this);
     }
-    g_inDisableHook = false;
 }
 
 void DisableCallerHook(void* a_this, void* a_params) {
@@ -253,17 +269,13 @@ void DisableCallerHook(void* a_this, void* a_params) {
         extra,
         GetCurrentThreadId());
 
-    bool logged = false;
     if ((flags & 0x8000020) != 0 && ((extra >> 2) & 1) == 0) {
         const auto disable = (~((flags >> 5) & 1)) & 1;
         LogStaticChange(ref, disable ? "Disable" : "Enable");
-        logged = true;
     }
-    if (logged) g_inDisableHook = true;
     if (g_disableCallerTrampoline != nullptr) {
         g_disableCallerTrampoline(a_this, a_params);
     }
-    if (logged) g_inDisableHook = false;
 }
 
 void DisableNoWaitHook(void* a_this, bool a_disable) {
@@ -275,15 +287,9 @@ void DisableNoWaitHook(void* a_this, bool a_disable) {
         GetCurrentThreadId());
     if (a_disable) {
         LogStaticChange(ref, "Disable");
-        g_inDisableHook = true;
-        if (g_disableNoWaitTrampoline != nullptr) {
-            g_disableNoWaitTrampoline(a_this, a_disable);
-        }
-        g_inDisableHook = false;
-    } else {
-        if (g_disableNoWaitTrampoline != nullptr) {
-            g_disableNoWaitTrampoline(a_this, a_disable);
-        }
+    }
+    if (g_disableNoWaitTrampoline != nullptr) {
+        g_disableNoWaitTrampoline(a_this, a_disable);
     }
 }
 
@@ -324,7 +330,8 @@ bool Install() {
     const auto kAddLight = moduleBase + (0x1414A0940 - 0x140000000);
     const auto kCreatePointLight = moduleBase + (0x14026EC50 - 0x140000000);
     const auto kEnable = moduleBase + (0x1402EC2B0 - 0x140000000);
-    const auto kDisable = moduleBase + (0x1402ECDA0 - 0x140000000);
+    // 0x1402EC7E0 is TESObjectREFR::Disable(); 0x1402ECDA0 is ResetInventory(bool) and is not hooked.
+    const auto kDisable = moduleBase + (0x1402EC7E0 - 0x140000000);
 
     g_removeLightTrampoline = reinterpret_cast<RemoveLightCoreFn>(clib_utilsQTR::write_prologue_hook(kRemoveLightCore, &RemoveLightCoreHook));
     g_addLightTrampoline = reinterpret_cast<AddLightFn>(clib_utilsQTR::write_prologue_hook(kAddLight, &AddLightHook));
