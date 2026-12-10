@@ -146,24 +146,23 @@ RE::BSLight* ShadowSceneNode_AddLight::thunk(RE::ShadowSceneNode* a_this, RE::Ni
             Manager::g_cellState.CellID());
 
         if (runtime) {
-            Manager::Entry entry{};
-            entry.refFormID = overlay->lighFormId;
-            entry.position = a_light->world.translate;
-            entry.radius = overlay->radius;
-            entry.cellID = Manager::g_registry.CellID(a_light);
-            entry.firstSeen = Manager::NowMs();
             if (a_light->world.translate.x == 0.0f && a_light->world.translate.y == 0.0f && a_light->world.translate.z == 0.0f) {
                 logger::info("AddLight runtime zero position ptr={:x} thread={}",
                     reinterpret_cast<std::uintptr_t>(a_light), GetCurrentThreadId());
             }
-            if (Manager::g_registry.Contains(a_light)) {
-                Manager::g_registry.Upsert(a_light, std::move(entry));
-            } else {
-                const bool registered = Manager::g_registry.Register(a_light, std::move(entry));
-                logger::info("AddLight runtime registered ptr={:x} registered={} thread={}",
-                    reinterpret_cast<std::uintptr_t>(a_light),
-                    registered ? "true" : "false",
-                    GetCurrentThreadId());
+            if (!Manager::g_registry.Contains(a_light)) {
+                Manager::Entry entry{};
+                entry.refFormID = overlay->lighFormId;
+                entry.position = a_light->world.translate;
+                entry.radius = overlay->radius;
+                entry.cellID = Manager::g_registry.CellID(a_light);
+                entry.firstSeen = Manager::NowMs();
+                if (Manager::g_registry.Register(a_light, std::move(entry))) {
+                    logger::info("AddLight runtime registered ptr={:x} flags={:X} radius={:.1f}",
+                        reinterpret_cast<std::uintptr_t>(a_light),
+                        overlay->flags,
+                        overlay->radius);
+                }
             }
         }
     }

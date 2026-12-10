@@ -5,6 +5,8 @@
 
 #include "RE/N/NiColor.h"
 #include "RE/N/NiLight.h"
+#include "RE/N/NiPointLight.h"
+#include "RE/N/NiRTTI.h"
 #include "RE/T/TESForm.h"
 
 namespace LBF {
@@ -21,7 +23,6 @@ namespace LBF {
 
     // CS NiLight overlay flags (runtime lights)
     inline constexpr std::uint32_t kRuntimeBleedFixFlag = kBleedFixBit;
-    inline constexpr std::uint32_t kRuntimeBleedFixMarker = 0x4C424658u;  // "LBFX" in pad1C
     inline constexpr std::uint32_t kOverlayInitialisedBit = 1u << 8;
 
     struct RuntimeLightDataExt {
@@ -48,7 +49,7 @@ namespace LBF {
     inline bool IsRuntimeFlagged(RE::NiLight* a_light) {
         auto* overlay = GetOverlay(a_light);
         return (overlay->flags & kRuntimeBleedFixFlag) != 0 &&
-               std::bit_cast<std::uint32_t>(overlay->pad1C) == kRuntimeBleedFixMarker;
+               netimmerse_cast<RE::NiPointLight*>(a_light) != nullptr;
     }
 
     inline bool IsOverlayInitialised(RE::NiLight* a_light) {
