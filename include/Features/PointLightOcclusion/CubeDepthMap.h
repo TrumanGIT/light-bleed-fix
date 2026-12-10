@@ -1,35 +1,35 @@
 ﻿#pragma once
 
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <winrt/base.h>
+
 #include <array>
 #include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
 
-#include <d3d11.h>
-#include <d3dcompiler.h>
+namespace RE {
+    class NiLight;
+}
 
-#include <winrt/base.h>
-
-namespace RE { class NiLight; }
-
-namespace Manager { struct Entry; }
+namespace Manager {
+    struct Entry;
+}
 
 constexpr std::uint32_t kCubeFaces = 6;
 constexpr std::uint32_t kCubeMaxLights = 8;
 constexpr std::uint32_t kCubeMaxLayers = kCubeMaxLights * kCubeFaces;
 
-class CubeDepthMap
-{
+class CubeDepthMap {
 public:
-    struct CollectedGeometry
-    {
+    struct CollectedGeometry {
         std::vector<float> positions;
         std::vector<std::uint16_t> indices;
     };
 
-    struct CollectResult
-    {
+    struct CollectResult {
         bool success = false;
         std::vector<CollectedGeometry> shapes;
         std::uint32_t shapesCount = 0;
@@ -45,8 +45,7 @@ public:
         std::int64_t ms = 0;
     };
 
-    struct RenderOutcome
-    {
+    struct RenderOutcome {
         bool success = false;
         std::uint32_t slot = 0;
         std::uint32_t shapes = 0;
@@ -54,9 +53,18 @@ public:
         std::int64_t ms = 0;
     };
 
+    struct OccluderLight {
+        float posX, posY, posZ;
+        float radius;
+        std::uint32_t slot;
+        std::uint32_t enabled;
+        float pad[2];
+    };
+    static_assert(sizeof(OccluderLight) == 32);
+
     CollectResult Collect(RE::NiLight* a_light, const Manager::Entry& a_entry);
     RenderOutcome Render(RE::NiLight* a_light, const Manager::Entry& a_entry,
-        const std::vector<CollectedGeometry>& a_shapes, std::uint32_t a_slot);
+                         const std::vector<CollectedGeometry>& a_shapes, std::uint32_t a_slot);
     void UpdatePreviews(bool a_uiOpen, RE::NiLight* a_selected, float a_contrast);
     void ReleasePreviews();
     void ReleaseSlot(RE::NiLight* a_light);
@@ -69,9 +77,12 @@ public:
     std::uint32_t GetCubeSize() const { return cubeSize; }
     void Configure(std::uint32_t a_maxLights, std::uint32_t a_cubeSize);
 
+    void SetOccluder(std::uint32_t a_slot, const RE::NiPoint3& a_worldPos, float a_radius);
+    void ClearOccluder(std::uint32_t a_slot);
+    void BindForLighting();
+
 private:
-    struct TempShape
-    {
+    struct TempShape {
         winrt::com_ptr<ID3D11Buffer> vertexBuffer;
         winrt::com_ptr<ID3D11Buffer> indexBuffer;
         std::uint32_t indexCount = 0;
@@ -80,13 +91,15 @@ private:
     bool EnsureResources();
     bool EnsurePreviewTextures();
     bool CompileShader(const std::string& a_path, const char* a_entry, const char* a_profile, ID3D11Device* a_device,
-        ID3D11VertexShader** a_vertexShader, ID3D11PixelShader** a_pixelShader, ID3DBlob** a_blob = nullptr);
+                       ID3D11VertexShader** a_vertexShader, ID3D11PixelShader** a_pixelShader,
+                       ID3DBlob** a_blob = nullptr);
     void CreateCubeResources();
     void CreateLayerSRVs(RE::NiLight* a_light, std::uint32_t a_slot, std::uint32_t a_generation);
     void MarkPreviewsDirty() { previewValid = false; }
+    void UploadOccluders();
 
     bool RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightPosition, float a_radius,
-        const std::vector<TempShape>& a_shapes);
+                    const std::vector<TempShape>& a_shapes);
     bool RenderPreviews(std::uint32_t a_slot, float a_contrast);
 
     std::uint32_t maxLights = kCubeMaxLights;
@@ -106,6 +119,11 @@ private:
     winrt::com_ptr<ID3D11InputLayout> depthInputLayout;
     winrt::com_ptr<ID3D11SamplerState> previewSampler;
     winrt::com_ptr<ID3D11Buffer> previewCB;
+
+    static constexpr std::uint32_t kMaxOccluders = kCubeMaxLights;
+    OccluderLight occluders[kMaxOccluders]{};
+    winrt::com_ptr<ID3D11Buffer> occluderBuffer;
+    winrt::com_ptr<ID3D11ShaderResourceView> occluderSRV;
 
     std::array<std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kCubeFaces>, kCubeMaxLights> slotSRVs;
     std::array<RE::NiLight*, kCubeMaxLights> slotOwner{};

@@ -811,6 +811,61 @@ void CubeDepthMap::CreateCubeResources()
 		logger::error("[LBF] cube: could not create preview sampler");
 		return;
 	}
+
+		D3D11_BUFFER_DESC bufDesc{};
+    bufDesc.ByteWidth = sizeof(OccluderLight) * kMaxOccluders;
+    bufDesc.Usage = D3D11_USAGE_DYNAMIC;
+    bufDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bufDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    bufDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bufDesc.StructureByteStride = sizeof(OccluderLight);
+    if (FAILED(device->CreateBuffer(&bufDesc, nullptr, occluderBuffer.put()))) {
+        logger::error("[LBF] cube: could not create occluder buffer");
+        return;
+    }
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC bufSRV{};
+    bufSRV.Format = DXGI_FORMAT_UNKNOWN;
+    bufSRV.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    bufSRV.Buffer.FirstElement = 0;
+    bufSRV.Buffer.NumElements = kMaxOccluders;
+    if (FAILED(device->CreateShaderResourceView(occluderBuffer.get(), &bufSRV, occluderSRV.put()))) {
+        logger::error("[LBF] cube: could not create occluder SRV");
+        return;
+    }
+    UploadOccluders();
+}
+
+void CubeDepthMap::SetOccluder(std::uint32_t a_slot, const RE::NiPoint3& a_worldPos, float a_radius) {
+    if (a_slot >= kMaxOccluders) return;
+    occluders[a_slot] = {a_worldPos.x, a_worldPos.y, a_worldPos.z, a_radius, a_slot, 1u, {0.0f, 0.0f}};
+    UploadOccluders();
+}
+
+void CubeDepthMap::ClearOccluder(std::uint32_t a_slot) {
+    if (a_slot >= kMaxOccluders) return;
+    occluders[a_slot] = {};
+    UploadOccluders();
+}
+
+void CubeDepthMap::UploadOccluders() {
+    ID3D11DeviceContext* context = GetD3DContext();
+    if (context == nullptr || occluderBuffer.get() == nullptr) return;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(occluderBuffer.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        logger::error("[LBF] cube: occluder buffer map failed");
+        return;
+    }
+    std::memcpy(mapped.pData, occluders, sizeof(occluders));
+    context->Unmap(occluderBuffer.get(), 0);
+}
+
+void CubeDepthMap::BindForLighting() {
+    if (!initialized || !Manager::g_featureEnabled.load()) return;
+    ID3D11DeviceContext* context = GetD3DContext();
+    if (context == nullptr) return;
+    ID3D11ShaderResourceView* views[2] = {cubeSRV.get(), occluderSRV.get()};
+    context->PSSetShaderResources(38, 2, views);
 }
 
 void CubeDepthMap::CreateLayerSRVs(RE::NiLight* a_light, std::uint32_t a_slot, std::uint32_t a_generation)
@@ -879,6 +934,7 @@ void CubeDepthMap::ReleaseSlot(RE::NiLight* a_light)
 			slotOwner[slot] = nullptr;
 			for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
 				slotSRVs[slot][face] = nullptr;
+                ClearOccluder(slot);
 			}
 			ForgetFailures(a_light);
 		}

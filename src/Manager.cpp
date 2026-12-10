@@ -193,7 +193,9 @@ void LoadSettings() {
     const auto cubeSize = static_cast<std::uint32_t>(
         GetPrivateProfileIntA("LightBleedFix", "CubeSize", 256, path.c_str()));
     Manager::g_cubeDepthMap.Configure(maxLights, cubeSize);
-        const auto settle = GetPrivateProfileFloatA("General", "fSettleSeconds", 0.3f, path.c_str());
+    char settleBuf[32]{};
+    GetPrivateProfileStringA("General", "fSettleSeconds", "0.3", settleBuf, sizeof(settleBuf), path.c_str());
+    const float settle = std::strtof(settleBuf, nullptr);
         Manager::g_settleSeconds.store(settle < 0.1f ? 0.1f : (settle > 2.0f ? 2.0f : settle));
         logger::info("[LBF] settings enabled={} contrast={:.2f} maxLights={} cubeSize={} settleSeconds={:.2f}",
             Manager::g_featureEnabled.load(), Manager::g_contrast.load(),
@@ -514,6 +516,8 @@ bool Registry::RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, 
                 return false;
             }
             it->second.state = BuildState::Settling;
+            it->second.lastDirtyFrame = g_frameCounter.load();
+            it->second.lastDirtyTime = NowSeconds();
             it->second.stateSince = NowMs();
             return true;
         }
@@ -798,7 +802,6 @@ std::size_t Queue::Size() const {
 }
 
 void CellState::OnEnter(RE::FormID a_cellID, bool a_interior) {
-    loaded1sLogged.store(false);
     enterMs.store(NowMs());
     cellID.store(a_cellID);
     interior.store(a_interior);
@@ -814,7 +817,6 @@ void CellState::Reset() {
     cellID.store(0);
     interior.store(false);
     hasEntered.store(false);
-    loaded1sLogged.store(false);
 }
 
 bool CellState::HasEntered() const {
@@ -943,6 +945,8 @@ bool RenderCollected() {
             continue;
         }
 
+                g_cubeDepthMap.SetOccluder(outcome.slot, job.entry.position, job.builtRadius);
+
         logger::info("cube built ptr={:x} ref={:08X} slot={} pos=({},{},{}) radius={} shapesCollected={} "
             "skipped(notTri={} outside={} noRenderer={} skinned={} alpha={} tooManyIndices={} noRawData={}) "
             "halfPrec={} tris={} collectMs={} renderMs={} collectTid={} drawTid={} presentTid={} ms={}",
@@ -1011,7 +1015,8 @@ void OnGameFrame(float a_delta) {
         if (dx * dx + dy * dy + dz * dz > maxDistSq) continue;
 
         if (c.state == BuildState::Pending) {
-            if (!g_registry.MarkSettling(c.light, c.generation)) continue;
+            g_registry.MarkSettling(c.light, c.generation);
+            continue;
         }
 
         if (frame - c.dirtyFrame < 3) continue;

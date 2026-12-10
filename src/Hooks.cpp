@@ -311,6 +311,17 @@ void PlayerCharacter_Update::Install()
     logger::info("PlayerCharacter::Update hook installed");
 }
 
+
+void BSLightingShader_SetupGeometry::thunk(RE::BSShader* a_this, RE::BSRenderPass* a_pass, std::uint32_t a_flags) {
+    func(a_this, a_pass, a_flags);
+    Manager::g_cubeDepthMap.BindForLighting();
+}
+
+void BSLightingShader_SetupGeometry::Install() {
+    func = REL::Relocation<std::uintptr_t>(RE::VTABLE_BSLightingShader[0]).write_vfunc(0x6, thunk);
+    logger::info("BSLightingShader::SetupGeometry hook installed");
+}
+
 bool Install() {
     static std::atomic<bool> installed{ false };
     if (installed.load()) {
