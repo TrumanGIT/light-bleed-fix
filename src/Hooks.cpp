@@ -115,8 +115,9 @@ std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>
         wasRegistered ? "true" : "false",
         GetCurrentThreadId(),
         Manager::g_registry.Size());
+
     if (wasRegistered) {
-        Manager::g_renderQueue.Push(Manager::EventKind::Remove, light);
+        Manager::g_renderQueue.Push(Manager::EventKind::Release, light);
     }
 
     if (g_removeLightTrampoline == nullptr) {
@@ -222,7 +223,7 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
                 reinterpret_cast<std::uintptr_t>(light),
                 a_ref->GetFormID());
             Manager::g_registry.Erase(light);
-            Manager::g_renderQueue.Push(Manager::EventKind::Remove, light);
+            Manager::g_renderQueue.Push(Manager::EventKind::Release, light);
         }
 
         Manager::g_queue.Push(Manager::EventKind::Add, light);

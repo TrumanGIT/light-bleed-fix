@@ -234,259 +234,283 @@ private:
 
 } // namespace
 
-CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, Manager::Entry& a_entry)
+CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Manager::Entry& a_entry)
 {
-	BuildResult result{};
-	if (a_light == nullptr) {
-		return result;
-	}
+    CollectResult result{};
+    if (a_light == nullptr) {
+        return result;
+    }
 
-	auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-	if (renderer == nullptr) {
-		logger::error("[LBF] cube: renderer unavailable during build");
-		return result;
-	}
-	ID3D11Device* device = GetD3DDevice();
-	ID3D11DeviceContext* context = GetD3DContext();
-	if (device == nullptr || context == nullptr) {
-		logger::error("[LBF] cube: device/context unavailable during build");
-		return result;
-	}
-	if (!EnsureResources()) {
-		logger::error("[LBF] cube: resources not ready");
-		return result;
-	}
+    const auto start = std::chrono::steady_clock::now();
 
-	const auto start = std::chrono::steady_clock::now();
+    float radius = 0.0f;
+    if (auto* overlay = LBF::GetOverlay(a_light)) {
+        radius = overlay->radius;
+    }
+    if (radius <= 0.0f) {
+        radius = a_entry.radius;
+    }
+    result.builtRadius = radius;
 
-	float radius = 0.0f;
-	if (auto* overlay = LBF::GetOverlay(a_light)) {
-		radius = overlay->radius;
-	}
-	if (radius <= 0.0f) {
-		radius = a_entry.radius;
-	}
-	result.builtRadius = radius;
+    const RE::NiPoint3 lightPosition = a_light->world.translate;
 
-	const RE::NiPoint3 lightPosition = a_light->world.translate;
+    std::vector<RE::NiPointer<RE::BSTriShape>> collected;
+    std::uint32_t skippedNotTri = 0;
+    std::uint32_t skippedOutside = 0;
+    std::uint32_t skippedNoRenderer = 0;
+    std::uint32_t skippedSkinned = 0;
+    std::uint32_t skippedAlpha = 0;
+    std::uint32_t skippedTooMany = 0;
+    std::uint32_t skippedNoRawData = 0;
+    std::uint32_t halfPrec = 0;
 
-	const std::uint32_t slot = AcquireSlot(a_light);
-	if (slot == kNoSlot) {
-		if (!a_entry.slotsExhaustedLogged) {
-			a_entry.slotsExhaustedLogged = true;
-			logger::info("[LBF] cube slots exhausted ({}/{}), skipping ptr={:x} ref={:08X}",
-				maxLights, maxLights, reinterpret_cast<std::uintptr_t>(a_light), a_entry.refFormID);
-		}
-		return result;
-	}
-	result.slot = slot;
+    auto* tes = RE::TES::GetSingleton();
+    if (tes == nullptr) {
+        logger::error("[LBF] cube: TES unavailable during collect ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
+        return result;
+    }
 
-	std::vector<RE::NiPointer<RE::BSTriShape>> collected;
-	std::uint32_t skippedNotTri = 0;
-	std::uint32_t skippedOutside = 0;
-	std::uint32_t skippedNoRenderer = 0;
-	std::uint32_t skippedSkinned = 0;
-	std::uint32_t skippedAlpha = 0;
-	std::uint32_t skippedTooMany = 0;
-	std::uint32_t skippedNoRawData = 0;
-	std::uint32_t halfPrec = 0;
+    const auto touches = [&lightPosition, radius](const RE::NiBound& a_bound) {
+        return lightPosition.GetDistance(a_bound.center) <= radius + a_bound.radius;
+    };
 
-	auto* tes = RE::TES::GetSingleton();
-	if (tes == nullptr) {
-		logger::error("[LBF] cube: TES unavailable during build ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
-		ReleaseSlot(a_light);
-		return result;
-	}
+    tes->ForEachReference([&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
+        if (a_ref == nullptr || a_ref->IsDisabled()) {
+            return RE::BSContainer::ForEachResult::kContinue;
+        }
 
-	const auto touches = [&lightPosition, radius](const RE::NiBound& a_bound) {
-		return lightPosition.GetDistance(a_bound.center) <= radius + a_bound.radius;
-	};
+        auto* base = a_ref->GetBaseObject();
+        if (base == nullptr || !base->Is(RE::FormType::Static)) {
+            return RE::BSContainer::ForEachResult::kContinue;
+        }
 
-	tes->ForEachReference([&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
-		if (a_ref == nullptr || a_ref->IsDisabled()) {
-			return RE::BSContainer::ForEachResult::kContinue;
-		}
+        auto* root = a_ref->Get3D();
+        if (root == nullptr || !touches(root->worldBound)) {
+            ++skippedOutside;
+            return RE::BSContainer::ForEachResult::kContinue;
+        }
 
-		auto* base = a_ref->GetBaseObject();
-		if (base == nullptr || !base->Is(RE::FormType::Static)) {
-			return RE::BSContainer::ForEachResult::kContinue;
-		}
+        RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) -> RE::BSVisit::BSVisitControl {
+            if (a_geometry == nullptr) {
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
 
-		auto* root = a_ref->Get3D();
-		if (root == nullptr || !touches(root->worldBound)) {
-			++skippedOutside;
-			return RE::BSContainer::ForEachResult::kContinue;
-		}
+            auto* tri = a_geometry->AsTriShape();
+            if (tri == nullptr) {
+                ++skippedNotTri;
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
+            if (!touches(a_geometry->worldBound)) {
+                ++skippedOutside;
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
 
-		RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) -> RE::BSVisit::BSVisitControl {
-			if (a_geometry == nullptr) {
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
+            auto& runtime = a_geometry->GetGeometryRuntimeData();
+            auto* rendererData = runtime.rendererData;
+            if (rendererData == nullptr) {
+                ++skippedNoRenderer;
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
+            if (runtime.skinInstance.get() != nullptr) {
+                ++skippedSkinned;
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
+            const bool hasAlpha = runtime.alphaProperty.get() != nullptr;
+            if (hasAlpha) {
+                ++skippedAlpha;
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
 
-			auto* tri = a_geometry->AsTriShape();
-			if (tri == nullptr) {
-				++skippedNotTri;
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
-			if (!touches(a_geometry->worldBound)) {
-				++skippedOutside;
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
+            const auto triData = tri->GetTrishapeRuntimeData();
+            if (triData.triangleCount * 3 > 0xFFFF || triData.vertexCount > 0xFFFF) {
+                ++skippedTooMany;
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
 
-			auto& runtime = a_geometry->GetGeometryRuntimeData();
-			auto* rendererData = runtime.rendererData;
-			if (rendererData == nullptr) {
-				++skippedNoRenderer;
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
-			if (runtime.skinInstance.get() != nullptr) {
-				++skippedSkinned;
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
-			const bool hasAlpha = runtime.alphaProperty.get() != nullptr;
-			if (hasAlpha) {
-				++skippedAlpha;
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
+            collected.emplace_back(tri);
+            return RE::BSVisit::BSVisitControl::kContinue;
+        });
 
-			const auto triData = tri->GetTrishapeRuntimeData();
-			if (triData.triangleCount * 3 > 0xFFFF || triData.vertexCount > 0xFFFF) {
-				++skippedTooMany;
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
+        return RE::BSContainer::ForEachResult::kContinue;
+    });
 
-			collected.emplace_back(tri);
-			return RE::BSVisit::BSVisitControl::kContinue;
-		});
+    result.shapes.reserve(collected.size());
+    for (const auto& shapePointer : collected) {
+        RE::BSTriShape* tri = shapePointer.get();
+        if (tri == nullptr) {
+            ++skippedNoRawData;
+            continue;
+        }
 
-		return RE::BSContainer::ForEachResult::kContinue;
-	});
+        auto& runtime = tri->GetGeometryRuntimeData();
+        auto* rendererData = runtime.rendererData;
+        if (rendererData == nullptr) {
+            ++skippedNoRawData;
+            continue;
+        }
 
-	result.skippedNotTri = skippedNotTri;
-	result.skippedOutside = skippedOutside;
-	result.skippedNoRenderer = skippedNoRenderer;
-	result.skippedSkinned = skippedSkinned;
-	result.skippedAlpha = skippedAlpha;
-	result.skippedTooManyIndices = skippedTooMany;
+        auto& vertexDesc = rendererData->vertexDesc;
+        if ((vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_VERTEX) == 0) {
+            ++skippedNoRawData;
+            continue;
+        }
 
-	std::vector<TempShape> temp;
-	temp.reserve(collected.size());
+        const std::uint32_t stride = vertexDesc.GetSize();
+        const std::uint32_t positionOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
+        const auto triData = tri->GetTrishapeRuntimeData();
+        if (rendererData->rawVertexData == nullptr || rendererData->rawIndexData == nullptr) {
+            ++skippedNoRawData;
+            continue;
+        }
+        if (triData.vertexCount == 0 || triData.triangleCount == 0) {
+            ++skippedNoRawData;
+            continue;
+        }
 
-	for (const auto& shapePointer : collected) {
-		RE::BSTriShape* tri = shapePointer.get();
-		if (tri == nullptr) {
-			++skippedNoRawData;
-			continue;
-		}
+        const bool fullPrec = (vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_FULLPREC) != 0;
+        if (!fullPrec) {
+            ++halfPrec;
+        }
 
-		auto& runtime = tri->GetGeometryRuntimeData();
-		auto* rendererData = runtime.rendererData;
-		if (rendererData == nullptr) {
-			++skippedNoRawData;
-			continue;
-		}
+        const std::uint8_t* positionBase = rendererData->rawVertexData + positionOffset;
+        std::vector<float> positions;
+        positions.reserve(triData.vertexCount * 3);
+        for (std::uint32_t vertex = 0; vertex < triData.vertexCount; ++vertex) {
+            const std::uint8_t* vertexData = positionBase + vertex * stride;
+            RE::NiPoint3 local;
+            if (fullPrec) {
+                const float* position = reinterpret_cast<const float*>(vertexData);
+                local = RE::NiPoint3(position[0], position[1], position[2]);
+            } else {
+                const auto* h = reinterpret_cast<const DirectX::PackedVector::HALF*>(vertexData);
+                local = RE::NiPoint3(DirectX::PackedVector::XMConvertHalfToFloat(h[0]),
+                    DirectX::PackedVector::XMConvertHalfToFloat(h[1]),
+                    DirectX::PackedVector::XMConvertHalfToFloat(h[2]));
+            }
+            const RE::NiPoint3 world = tri->world * local;
+            const RE::NiPoint3 relative = world - lightPosition;
+            positions.push_back(relative.x);
+            positions.push_back(relative.y);
+            positions.push_back(relative.z);
+        }
 
-		auto& vertexDesc = rendererData->vertexDesc;
-		if ((vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_VERTEX) == 0) {
-			++skippedNoRawData;
-			continue;
-		}
+        const std::uint32_t indexCount = triData.triangleCount * 3;
+        const auto* indices = static_cast<const std::uint16_t*>(rendererData->rawIndexData);
+        std::vector<std::uint16_t> indexCopy(indices, indices + indexCount);
+        result.shapes.push_back(CollectedGeometry{ std::move(positions), std::move(indexCopy) });
+    }
 
-		const std::uint32_t stride = vertexDesc.GetSize();
-		const std::uint32_t positionOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
-		const auto triData = tri->GetTrishapeRuntimeData();
-		if (rendererData->rawVertexData == nullptr || rendererData->rawIndexData == nullptr) {
-			++skippedNoRawData;
-			continue;
-		}
-		if (triData.vertexCount == 0 || triData.triangleCount == 0) {
-			++skippedNoRawData;
-			continue;
-		}
+    result.skippedNotTri = skippedNotTri;
+    result.skippedOutside = skippedOutside;
+    result.skippedNoRenderer = skippedNoRenderer;
+    result.skippedSkinned = skippedSkinned;
+    result.skippedAlpha = skippedAlpha;
+    result.skippedTooManyIndices = skippedTooMany;
+    result.skippedNoRawData = skippedNoRawData;
+    result.halfPrec = halfPrec;
+    result.shapesCount = static_cast<std::uint32_t>(result.shapes.size());
+    result.success = true;
+    result.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    return result;
+}
 
-		const bool fullPrec = (vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_FULLPREC) != 0;
-		if (!fullPrec) {
-			++halfPrec;
-		}
+CubeDepthMap::RenderOutcome CubeDepthMap::Render(RE::NiLight* a_light, const Manager::Entry& a_entry,
+    const std::vector<CollectedGeometry>& a_shapes, std::uint32_t a_slot)
+{
+    RenderOutcome outcome{};
+    if (a_light == nullptr || a_slot == kNoSlot) {
+        return outcome;
+    }
 
-		const std::uint8_t* positionBase = rendererData->rawVertexData + positionOffset;
-		std::vector<DirectX::SimpleMath::Vector3> positions;
-		positions.reserve(triData.vertexCount);
-		for (std::uint32_t vertex = 0; vertex < triData.vertexCount; ++vertex) {
-			const std::uint8_t* vertexData = positionBase + vertex * stride;
-			RE::NiPoint3 local;
-			if (fullPrec) {
-				const float* position = reinterpret_cast<const float*>(vertexData);
-				local = RE::NiPoint3(position[0], position[1], position[2]);
-			} else {
-				const auto* h = reinterpret_cast<const DirectX::PackedVector::HALF*>(vertexData);
-				local = RE::NiPoint3(DirectX::PackedVector::XMConvertHalfToFloat(h[0]),
-					DirectX::PackedVector::XMConvertHalfToFloat(h[1]),
-					DirectX::PackedVector::XMConvertHalfToFloat(h[2]));
-			}
-			const RE::NiPoint3 world = tri->world * local;
-			const RE::NiPoint3 relative = world - lightPosition;
-			positions.emplace_back(relative.x, relative.y, relative.z);
-		}
+    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+    if (renderer == nullptr) {
+        logger::error("[LBF] cube: renderer unavailable during render ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
+        return outcome;
+    }
+    ID3D11Device* device = GetD3DDevice();
+    ID3D11DeviceContext* context = GetD3DContext();
+    if (device == nullptr || context == nullptr) {
+        logger::error("[LBF] cube: device/context unavailable during render ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
+        return outcome;
+    }
+    if (!EnsureResources()) {
+        logger::error("[LBF] cube: resources not ready during render");
+        return outcome;
+    }
 
-		const std::uint32_t indexCount = triData.triangleCount * 3;
-		const auto* indices = static_cast<const std::uint16_t*>(rendererData->rawIndexData);
+    const auto start = std::chrono::steady_clock::now();
 
-		TempShape shape;
-		D3D11_BUFFER_DESC vertexBufferDesc{};
-		vertexBufferDesc.Usage = D3D11_USAGE_DEFAULT;
-		vertexBufferDesc.ByteWidth = static_cast<UINT>(sizeof(DirectX::SimpleMath::Vector3) * positions.size());
-		vertexBufferDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-		D3D11_SUBRESOURCE_DATA vertexData{};
-		vertexData.pSysMem = positions.data();
-		vertexData.SysMemPitch = vertexBufferDesc.ByteWidth;
-		if (FAILED(device->CreateBuffer(&vertexBufferDesc, &vertexData, shape.vertexBuffer.put()))) {
-			logger::error("[LBF] cube: vertex buffer creation failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
-			Manager::g_failed.store(true);
-			ReleaseSlot(a_light);
-			return result;
-		}
+    float radius = 0.0f;
+    if (auto* overlay = LBF::GetOverlay(a_light)) {
+        radius = overlay->radius;
+    }
+    if (radius <= 0.0f) {
+        radius = a_entry.radius;
+    }
 
-		D3D11_BUFFER_DESC indexBufferDesc{};
-		indexBufferDesc.Usage = D3D11_USAGE_DEFAULT;
-		indexBufferDesc.ByteWidth = static_cast<UINT>(sizeof(std::uint16_t) * indexCount);
-		indexBufferDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-		D3D11_SUBRESOURCE_DATA indexData{};
-		indexData.pSysMem = const_cast<std::uint16_t*>(indices);
-		indexData.SysMemPitch = indexBufferDesc.ByteWidth;
-		if (FAILED(device->CreateBuffer(&indexBufferDesc, &indexData, shape.indexBuffer.put()))) {
-			logger::error("[LBF] cube: index buffer creation failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
-			Manager::g_failed.store(true);
-			shape.vertexBuffer = nullptr;
-			ReleaseSlot(a_light);
-			return result;
-		}
+    std::vector<TempShape> temp;
+    temp.reserve(a_shapes.size());
 
-		shape.indexCount = indexCount;
-		temp.push_back(std::move(shape));
-	}
+    for (const auto& geometry : a_shapes) {
+        if (geometry.positions.size() % 3 != 0 || geometry.indices.empty()) {
+            continue;
+        }
+        const std::uint32_t indexCount = static_cast<std::uint32_t>(geometry.indices.size());
 
-	result.tris = 0;
-	for (const auto& shape : temp) {
-		result.tris += shape.indexCount / 3;
-	}
-	result.skippedNoRawData = skippedNoRawData;
-	result.halfPrec = halfPrec;
+        TempShape shape;
+        D3D11_BUFFER_DESC vertexBufferDesc{};
+        vertexBufferDesc.Usage = D3D11_USAGE_DEFAULT;
+        vertexBufferDesc.ByteWidth = static_cast<UINT>(geometry.positions.size() * sizeof(float));
+        vertexBufferDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA vertexData{};
+        vertexData.pSysMem = geometry.positions.data();
+        vertexData.SysMemPitch = vertexBufferDesc.ByteWidth;
+        if (FAILED(device->CreateBuffer(&vertexBufferDesc, &vertexData, shape.vertexBuffer.put()))) {
+            logger::error("[LBF] cube: vertex buffer creation failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
+            Manager::g_failed.store(true);
+            ReleaseSlot(a_light);
+            return outcome;
+        }
 
-	if (!RenderCube(slot, lightPosition, radius, temp)) {
-		logger::error("[LBF] cube: render failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
-		Manager::g_failed.store(true);
-		ReleaseSlot(a_light);
-		return result;
-	}
+        D3D11_BUFFER_DESC indexBufferDesc{};
+        indexBufferDesc.Usage = D3D11_USAGE_DEFAULT;
+        indexBufferDesc.ByteWidth = static_cast<UINT>(indexCount * sizeof(std::uint16_t));
+        indexBufferDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA indexData{};
+        indexData.pSysMem = const_cast<std::uint16_t*>(geometry.indices.data());
+        indexData.SysMemPitch = indexBufferDesc.ByteWidth;
+        if (FAILED(device->CreateBuffer(&indexBufferDesc, &indexData, shape.indexBuffer.put()))) {
+            logger::error("[LBF] cube: index buffer creation failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
+            Manager::g_failed.store(true);
+            shape.vertexBuffer = nullptr;
+            ReleaseSlot(a_light);
+            return outcome;
+        }
 
-	result.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-		std::chrono::steady_clock::now() - start).count();
+        shape.indexCount = indexCount;
+        temp.push_back(std::move(shape));
+    }
 
-	result.shapes = static_cast<std::uint32_t>(temp.size());
-	result.success = true;
-	MarkPreviewsDirty();
-	return result;
+    outcome.tris = 0;
+    for (const auto& shape : temp) {
+        outcome.tris += shape.indexCount / 3;
+    }
+    outcome.shapes = static_cast<std::uint32_t>(temp.size());
+    outcome.slot = a_slot;
+
+    if (!RenderCube(a_slot, a_light->world.translate, radius, temp)) {
+        logger::error("[LBF] cube: render failed ptr={:x}", reinterpret_cast<std::uintptr_t>(a_light));
+        Manager::g_failed.store(true);
+        ReleaseSlot(a_light);
+        return outcome;
+    }
+
+    outcome.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    outcome.success = true;
+    MarkPreviewsDirty();
+    return outcome;
 }
 
 bool CubeDepthMap::EnsureResources()
@@ -719,19 +743,30 @@ void CubeDepthMap::CreateLayerSRVs(std::uint32_t a_slot)
 
 std::uint32_t CubeDepthMap::AcquireSlot(RE::NiLight* a_light)
 {
-	const std::lock_guard<std::mutex> lock(slotMutex);
-	for (std::uint32_t slot = 0; slot < maxLights; ++slot) {
-		if (slotOwner[slot] == nullptr) {
-			slotOwner[slot] = a_light;
-			CreateLayerSRVs(slot);
-			return slot;
-		}
-		if (slotOwner[slot] == a_light) {
-			CreateLayerSRVs(slot);
-			return slot;
-		}
-	}
-	return kNoSlot;
+    const std::lock_guard<std::mutex> lock(slotMutex);
+    for (std::uint32_t slot = 0; slot < maxLights; ++slot) {
+        if (slotOwner[slot] == nullptr) {
+            slotOwner[slot] = a_light;
+            CreateLayerSRVs(slot);
+            return slot;
+        }
+        if (slotOwner[slot] == a_light) {
+            CreateLayerSRVs(slot);
+            return slot;
+        }
+    }
+    return kNoSlot;
+}
+
+bool CubeDepthMap::HasFreeSlot()
+{
+    const std::lock_guard<std::mutex> lock(slotMutex);
+    for (std::uint32_t slot = 0; slot < maxLights; ++slot) {
+        if (slotOwner[slot] == nullptr) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void CubeDepthMap::ReleaseSlot(RE::NiLight* a_light)

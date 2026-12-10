@@ -22,12 +22,17 @@ constexpr std::uint32_t kCubeMaxLayers = kCubeMaxLights * kCubeFaces;
 class CubeDepthMap
 {
 public:
-    struct BuildResult
+    struct CollectedGeometry
+    {
+        std::vector<float> positions;
+        std::vector<std::uint16_t> indices;
+    };
+
+    struct CollectResult
     {
         bool success = false;
-        std::uint32_t slot = 0;
-        std::uint32_t shapes = 0;
-        std::uint32_t tris = 0;
+        std::vector<CollectedGeometry> shapes;
+        std::uint32_t shapesCount = 0;
         std::uint32_t skippedNotTri = 0;
         std::uint32_t skippedOutside = 0;
         std::uint32_t skippedNoRenderer = 0;
@@ -40,10 +45,23 @@ public:
         std::int64_t ms = 0;
     };
 
-    BuildResult BuildLight(RE::NiLight* a_light, Manager::Entry& a_entry);
+    struct RenderOutcome
+    {
+        bool success = false;
+        std::uint32_t slot = 0;
+        std::uint32_t shapes = 0;
+        std::uint32_t tris = 0;
+        std::int64_t ms = 0;
+    };
+
+    CollectResult Collect(RE::NiLight* a_light, const Manager::Entry& a_entry);
+    RenderOutcome Render(RE::NiLight* a_light, const Manager::Entry& a_entry,
+        const std::vector<CollectedGeometry>& a_shapes, std::uint32_t a_slot);
     void UpdatePreviews(bool a_uiOpen, RE::NiLight* a_selected, float a_contrast);
     void ReleasePreviews();
     void ReleaseSlot(RE::NiLight* a_light);
+    std::uint32_t AcquireSlot(RE::NiLight* a_light);
+    bool HasFreeSlot();
     void TickPendingPreviewRelease();
     ID3D11ShaderResourceView* GetPreviewSRV(std::uint32_t a_face) const;
     bool IsReady() const { return initialized; }
@@ -65,7 +83,6 @@ private:
         ID3D11VertexShader** a_vertexShader, ID3D11PixelShader** a_pixelShader, ID3DBlob** a_blob = nullptr);
     void CreateCubeResources();
     void CreateLayerSRVs(std::uint32_t a_slot);
-    std::uint32_t AcquireSlot(RE::NiLight* a_light);
     void MarkPreviewsDirty() { previewValid = false; }
 
     bool RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightPosition, float a_radius,

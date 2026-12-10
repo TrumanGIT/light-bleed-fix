@@ -56,9 +56,20 @@ When the first flagged light is created:
 Per build (about 1 s after the cell enters, or 3 s after first creation if the cell event is late):
 
 ```
-cube built ptr=<light> ref=<refFormID> slot=<0..7> pos=(x,y,z) radius=<r>
-shapesCollected=<n> skipped(notTri=a outside=b noRenderer=c skinned=d alpha=e tooManyIndices=f noRawData=g) halfPrec=h tris=<t> ms=<ms>
+cube built ptr=<light> ref=<refFormID> slot=<0..7> pos=(x,y,z) radius=<r> shapesCollected=<n>
+skipped(notTri=a outside=b noRenderer=c skinned=d alpha=e tooManyIndices=f noRawData=g) halfPrec=h
+tris=<t> collectMs=<ms> renderMs=<ms> gameTid=<tid> renderTid=<tid> ms=<ms>
 ```
+
+- `collectMs` is the game-thread collection (scene traversal + geometry copy, submitted with
+  `SKSE::GetTaskInterface()->AddTask`); `renderMs` is the render-thread GPU build (temporary
+  buffers + 6 face renders). `ms` is their sum.
+- `gameTid` is the thread that collected; `renderTid` is the Present thread that built the cube.
+  The existing `CreatePointLight` hook logs its own `thread=` per creation, so compare the two
+  if you need to confirm they differ.
+- A registration that replaces an existing entry bumps the entry generation and drops any
+  pending job for the old generation (`pending dropped ptr=... reason=generation`), so a job
+  started for the first registration cannot publish into the second.
 
 - `slot` is the first free slot at build time. A build that finds all 8 slots used logs
   `[LBF] cube slots exhausted (8/8), skipping ptr=... ref=...` once per light; later attempts

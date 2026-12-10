@@ -11,6 +11,7 @@
 
 #include "RE/B/BSLight.h"
 #include "RE/N/NiLight.h"
+#include "RE/N/NiSmartPointer.h"
 #include "RE/N/NiPoint3.h"
 #include "RE/T/TESObjectREFR.h"
 #include "RE/T/TESObjectLIGH.h"
@@ -27,6 +28,8 @@ inline REL::Version g_runtimeVersion{};
 inline std::int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
+
+enum class EntryState : std::uint8_t { Idle, Requested, Collected, Failed, Built };
 
 struct Entry {
     RE::FormID refFormID{};
@@ -48,6 +51,37 @@ struct Entry {
     std::uint32_t shapes{};
     std::uint32_t tris{};
     std::int64_t nextBuildAttempt{};
+    std::uint32_t generation{};
+    EntryState state{ EntryState::Idle };
+    std::int64_t stateSince{};
+    std::int64_t collectMs{};
+    std::int64_t renderMs{};
+    std::uint32_t collectTid{};
+    std::uint32_t renderTid{};
+    std::int64_t collectedAt{};
+    bool collectStaleLogged{};
+    bool hasSlot{};
+};
+
+struct PendingJob {
+    RE::NiPointer<RE::NiLight> keep{};
+    Entry entry{};
+    std::vector<CubeDepthMap::CollectedGeometry> shapes;
+    std::int64_t collectMs{};
+    std::uint32_t collectTid{};
+    std::int64_t collectedAt{};
+    float builtRadius{};
+    std::uint32_t shapesCount{};
+    std::uint32_t tris{};
+    std::uint32_t skippedNotTri{};
+    std::uint32_t skippedOutside{};
+    std::uint32_t skippedNoRenderer{};
+    std::uint32_t skippedSkinned{};
+    std::uint32_t skippedAlpha{};
+    std::uint32_t skippedTooManyIndices{};
+    std::uint32_t skippedNoRawData{};
+    std::uint32_t halfPrec{};
+    bool collected{};
 };
 
 class Registry {
@@ -57,10 +91,23 @@ public:
     bool Erase(RE::NiLight* a_light);
     bool Contains(RE::NiLight* a_light) const;
     bool Get(RE::NiLight* a_light, Entry& a_out) const;
-    bool Update(RE::NiLight* a_light, const Entry& a_entry);
     std::size_t Size() const;
     void Clear();
     RE::FormID CellID(RE::NiLight* a_light) const;
+
+    bool RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, PendingJob& a_job);
+    bool CompleteCollect(RE::NiLight* a_light, std::uint32_t a_generation, CubeDepthMap::CollectResult&& a_result,
+        std::uint32_t a_collectTid, const char** a_dropReason);
+    bool TakeCollected(RE::NiLight* a_light, std::uint32_t a_generation, PendingJob& a_out, const char** a_dropReason);
+    bool MarkBuilt(RE::NiLight* a_light, std::uint32_t a_generation, const PendingJob& a_job, const CubeDepthMap::RenderOutcome& a_outcome);
+    bool Fail(RE::NiLight* a_light, std::uint32_t a_generation, std::int64_t a_retryMs,
+        const char* a_dropReason);
+    bool RequestRebuild(RE::NiLight* a_light);
+    void DropPendingForLightLocked(RE::NiLight* a_light, const char* a_reason);
+    void DropAllPendingLocked(const char* a_reason);
+    void DropPendingForLight(RE::NiLight* a_light, const char* a_reason);
+    void DropAllPending(const char* a_reason);
+    void TickTimeouts();
 
     template <class Fn>
     void ForEach(Fn&& a_fn) {
@@ -73,11 +120,13 @@ public:
 private:
     mutable std::mutex mutex;
     std::unordered_map<RE::NiLight*, Entry> entries;
+    std::unordered_map<RE::NiLight*, std::unordered_map<std::uint32_t, PendingJob>> pending;
+    std::atomic<std::uint32_t> nextGeneration{ 1 };
 };
 
 enum class EventKind {
     Add,
-    Remove,
+    Release,
     Rebuild,
 };
 
@@ -144,7 +193,6 @@ struct RegistryEntry {
 
 void Snapshot(std::vector<RegistryEntry>& a_out);
 bool GetEntry(RE::NiLight* a_light, Entry& a_out);
-bool UpdateBuilt(RE::NiLight* a_light, const Entry& a_entry);
 void FrameTick();
 bool BuildOne();
 bool SceneWorkAllowed();
