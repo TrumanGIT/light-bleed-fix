@@ -188,6 +188,22 @@ RE::NiLight* CreatePointLight::thunk(RE::TESObjectLIGH* a_ligh, RE::TESObjectREF
             why, GetCurrentThreadId(), overlayInit ? "true" : "false", ArrivalText(), Manager::g_cellState.CellID());
 
         const bool flagged = bleedFlag && !excluded;
+
+        auto* overlay = LBF::GetOverlay(light);
+        if (flagged) {
+            const auto flagsBefore = overlay->flags;
+            overlay->flags |= LBF::kRuntimeBleedFixFlag;
+            logger::info("overlay bleedFix bit set ptr={:x} ref={:08X} flagsBefore={:X} flagsAfter={:X}",
+                reinterpret_cast<std::uintptr_t>(light),
+                a_ref->GetFormID(),
+                flagsBefore,
+                overlay->flags);
+        } else {
+            // CS ORs bits into the runtime flags and never clears them, so an
+            // unflagged light reusing a pointer must not inherit bit 16.
+            overlay->flags &= ~LBF::kRuntimeBleedFixFlag;
+        }
+
         if (flagged) {
             Manager::Entry entry{};
             entry.refFormID = a_ref->GetFormID();
@@ -294,6 +310,7 @@ bool PlayerCharacter_Update::Install()
 
 
 void BSLightingShader_SetupGeometry::thunk(RE::BSShader* a_this, RE::BSRenderPass* a_pass, std::uint32_t a_flags) {
+    Manager::g_cubeDepthMap.NotifySetupGeometry();
     func(a_this, a_pass, a_flags);
     Manager::g_cubeDepthMap.BindForLighting();
 }

@@ -3,6 +3,8 @@
 
 namespace LightBleedFix
 {
+	static const uint LightFlag = (1u << 16);
+
 	struct OccluderLight
 	{
 		float3 PositionWS;  // absolute world position (NOT camera-relative)

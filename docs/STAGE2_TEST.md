@@ -1,9 +1,9 @@
 # Stage 2 test plan — cube build on the Present tick
 
 Scope: Stage 2 builds the occlusion cube for flagged lights on the render thread and shows a
-preview page. It does **not** edit `Lighting.hlsl`, `LightBleedFix.hlsli`, t38/t39 binds,
-rebuild on Enable/Disable, nearest-8 selection, or alpha-tested (lattice) shapes. Nothing here
-is applied to the shader; the cube is a debug/occlusion source for a later stage.
+preview page. The per-light shader gate and t38/t39 per-frame binds are implemented separately;
+this stage still does not rebuild on Enable/Disable, nearest-8 selection, or alpha-tested
+(lattice) shapes. The cube is the occlusion source used by `LightBleedFix::GetVisibility`.
 
 The agent did not build or run anything. Build and run on Windows as usual.
 

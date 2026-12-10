@@ -2390,7 +2390,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		DirectContext pointLightContext;
 		DirectLightingOutput pointLightOutput;
 
-lightShadow *= LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, SampColorSampler);
+[branch] if (light.lightFlags & LightBleedFix::LightFlag)
+    lightShadow *= LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, SampColorSampler);
 		float pointLightShadow = lightShadow * parallaxShadow;
 #			if defined(TRUE_PBR)
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightShadow, pointLightShadow);

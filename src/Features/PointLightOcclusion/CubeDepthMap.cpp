@@ -833,6 +833,7 @@ void CubeDepthMap::CreateCubeResources()
         logger::error("[LBF] cube: could not create occluder SRV");
         return;
     }
+    bindDirty = true;
     UploadOccluders();
 }
 
@@ -860,12 +861,53 @@ void CubeDepthMap::UploadOccluders() {
     context->Unmap(occluderBuffer.get(), 0);
 }
 
+void CubeDepthMap::AdvanceFrame() {
+    ++frameId;
+}
+
+void CubeDepthMap::NotifySetupGeometry() {
+    ++setupGeometryCalls;
+}
+
 void CubeDepthMap::BindForLighting() {
     if (!initialized || !Manager::g_featureEnabled.load()) return;
+
+    if (Manager::g_bindEveryDraw.load()) {
+        BindLightingResources();
+        return;
+    }
+
+    if (boundFrameId == frameId && !bindDirty) return;
+
+    BindLightingResources();
+}
+
+void CubeDepthMap::BindLightingResources() {
     ID3D11DeviceContext* context = GetD3DContext();
     if (context == nullptr) return;
-    ID3D11ShaderResourceView* views[2] = {cubeSRV.get(), occluderSRV.get()};
+
+    ID3D11ShaderResourceView* views[2] = { cubeSRV.get(), occluderSRV.get() };
     context->PSSetShaderResources(38, 2, views);
+    boundFrameId = frameId;
+    bindDirty = false;
+    ++actualBinds;
+}
+
+void CubeDepthMap::TickCounters(bool a_debugEnabled) {
+    if (!a_debugEnabled) {
+        setupGeometryCalls = 0;
+        actualBinds = 0;
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastCounterLog < std::chrono::seconds(1)) return;
+
+    logger::info("[LBF] counters/s setupGeometry={} binds={} frame={} boundFrame={} dirty={}",
+        setupGeometryCalls, actualBinds, frameId, boundFrameId, bindDirty ? 1u : 0u);
+    setupGeometryCalls = 0;
+    actualBinds = 0;
+    lastCounterLog = now;
 }
 
 void CubeDepthMap::CreateLayerSRVs(RE::NiLight* a_light, std::uint32_t a_slot, std::uint32_t a_generation)
@@ -937,6 +979,7 @@ void CubeDepthMap::ReleaseSlot(RE::NiLight* a_light)
                 ClearOccluder(slot);
 			}
 			ForgetFailures(a_light);
+			bindDirty = true;
 		}
 	}
 }
@@ -1007,6 +1050,7 @@ bool CubeDepthMap::RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightP
 		}
 	}
 
+	bindDirty = true;
 	return true;
 }
 

@@ -5,6 +5,7 @@
 #include <winrt/base.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -80,6 +81,9 @@ public:
     void SetOccluder(std::uint32_t a_slot, const RE::NiPoint3& a_worldPos, float a_radius);
     void ClearOccluder(std::uint32_t a_slot);
     void BindForLighting();
+    void AdvanceFrame();
+    void NotifySetupGeometry();
+    void TickCounters(bool a_debugEnabled);
 
 private:
     struct TempShape {
@@ -139,5 +143,15 @@ private:
     float previewContrast = 0.0f;
     bool previewValid = false;
 
+    void BindLightingResources();
+
     std::mutex slotMutex;
+
+    // ponytail: render-thread-only; make atomic if a worker ever touches these.
+    std::uint64_t frameId{ 0 };
+    std::uint64_t boundFrameId{ 0 };
+    bool bindDirty{ true };
+    std::uint64_t setupGeometryCalls{ 0 };
+    std::uint64_t actualBinds{ 0 };
+    std::chrono::steady_clock::time_point lastCounterLog{ std::chrono::steady_clock::now() };
 };

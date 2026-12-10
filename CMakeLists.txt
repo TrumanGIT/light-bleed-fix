@@ -112,7 +112,10 @@ if(DEFINED ENV{SKYRIM_FOLDER})
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/LightBleedFix/CubeDepthMap.hlsl"
             "$ENV{SKYRIM_FOLDER}/Data/Shaders/LightBleedFix/CubeDepthMap.hlsl"
-        COMMENT "Copying CubeDepthMap.hlsl to game Data/Shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/LightBleedFix/LightBleedFix.hlsli"
+            "$ENV{SKYRIM_FOLDER}/Data/Shaders/LightBleedFix/LightBleedFix.hlsli"
+        COMMENT "Copying LightBleedFix shaders to game Data/Shaders"
         VERBATIM)
 endif()
 

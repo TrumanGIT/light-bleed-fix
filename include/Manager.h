@@ -196,6 +196,8 @@ void RegisterPage();
 inline std::atomic<std::int32_t> g_mainThreadId{ 0 };
 inline std::atomic<bool> g_failed{ false };
 inline std::atomic<bool> g_featureEnabled{ true };
+inline std::atomic<bool> g_bindEveryDraw{ false };
+inline std::atomic<bool> g_debugCounters{ false };
 inline std::atomic<RE::NiLight*> g_selectedLight{ nullptr };
 inline std::atomic<bool> g_rebuildRequested{ false };
 inline std::atomic<float> g_contrast{ 1.0f };

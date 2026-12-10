@@ -39,11 +39,17 @@ Before building, update these if you change the plugin identity:
 
 - `src/` and `include/`: light registry, hooks, cell-enter tracking, the Stage 2
   `CubeDepthMap` (TextureCubeArray cube, collection, previews), and the Present hook
-- `Shaders/Lighting.hlsl.orig`: unmodified copy of the Community Shaders `Lighting.hlsl`
-  baseline; no shader edits are committed yet
+- `Shaders/Lighting.hlsl.orig`: unmodified copy of the Community Shaders `Lighting.hlsl` baseline
+- `Shaders/Lighting.hlsl`: patched CS shader; gates `LightBleedFix::GetVisibility` behind light flag bit 16
+- `Shaders/LightBleedFix/LightBleedFix.hlsli`: cube SRV declarations and `GetVisibility`
+- `Shaders/LightBleedFix/CubeDepthMap.hlsl`: cube depth + preview shaders, compiled at runtime
 - `docs/DESIGN.md`: design notes, address mapping, and contracts
 - `docs/STAGE1_TEST.md`: Stage 1 test plan (logging only)
 - `docs/STAGE2_TEST.md`: Stage 2 test plan (cube build on Present, previews, threads)
-- `Shaders/LightBleedFix/CubeDepthMap.hlsl`: cube depth + preview shaders, compiled at runtime
+
+## Options
+
+- `BindEveryDraw=1` binds t38/t39 on every SetupGeometry instead of once per frame (default 0).
+- `DebugCounters=1` logs SetupGeometry/bind counts once per second (default 0).
 
 Built on the QTR SKSE template.

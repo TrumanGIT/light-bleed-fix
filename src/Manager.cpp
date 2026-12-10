@@ -154,6 +154,8 @@ void WriteIniString(const char* a_key, const char* a_value) {
 void SaveIni() {
     WriteIniString("Enabled", Manager::g_featureEnabled.load() ? "1" : "0");
     WriteIniString("DebugSceneCrossCheck", DebugSceneCrossCheckEnabled() ? "1" : "0");
+    WriteIniString("BindEveryDraw", Manager::g_bindEveryDraw.load() ? "1" : "0");
+    WriteIniString("DebugCounters", Manager::g_debugCounters.load() ? "1" : "0");
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetMaxLights());
     WriteIniString("MaxLights", buffer);
@@ -169,6 +171,8 @@ void SaveIni() {
 void LoadSettings() {
     const auto path = IniPath();
     Manager::g_featureEnabled.store(GetPrivateProfileIntA("LightBleedFix", "Enabled", 1, path.c_str()) != 0);
+    Manager::g_bindEveryDraw.store(GetPrivateProfileIntA("LightBleedFix", "BindEveryDraw", 0, path.c_str()) != 0);
+    Manager::g_debugCounters.store(GetPrivateProfileIntA("LightBleedFix", "DebugCounters", 0, path.c_str()) != 0);
     char contrastDefault[32];
     std::snprintf(contrastDefault, sizeof(contrastDefault), "%.1f", 1.0f);
     char contrastBuffer[32];
@@ -199,6 +203,18 @@ void __stdcall DrawLightBleedPage() {
     if (ImGuiMCP::Checkbox("Enable Light Bleed Fix", &enabled)) {
         Manager::g_featureEnabled.store(enabled);
         WriteIniString("Enabled", enabled ? "1" : "0");
+    }
+
+    bool bindEveryDraw = Manager::g_bindEveryDraw.load();
+    if (ImGuiMCP::Checkbox("Bind SRVs every draw (BindEveryDraw)", &bindEveryDraw)) {
+        Manager::g_bindEveryDraw.store(bindEveryDraw);
+        WriteIniString("BindEveryDraw", bindEveryDraw ? "1" : "0");
+    }
+
+    bool debugCounters = Manager::g_debugCounters.load();
+    if (ImGuiMCP::Checkbox("Debug counters (DebugCounters)", &debugCounters)) {
+        Manager::g_debugCounters.store(debugCounters);
+        WriteIniString("DebugCounters", debugCounters ? "1" : "0");
     }
 
     ImGuiMCP::Separator();
@@ -317,6 +333,9 @@ HRESULT __stdcall PresentHook(::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a
     if (call <= 3) {
         logger::info("[LBF] Present call={} thread={}", call, tid);
     }
+
+    Manager::g_cubeDepthMap.AdvanceFrame();
+    Manager::g_cubeDepthMap.TickCounters(Manager::g_debugCounters.load());
 
     try {
         Manager::FrameTick();
