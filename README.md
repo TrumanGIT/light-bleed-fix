@@ -1,14 +1,9 @@
 ﻿# Light Bleed Fix
 
-Experimental SKSE plugin for The Elder Scrolls V: Skyrim Special Edition, Anniversary
+SKSE plugin for The Elder Scrolls V: Skyrim Special Edition, Anniversary
 Edition, and VR.
 
-The goal is to fix light bleed by occluding flagged lights behind geometry. Stage 1 tracks
-lights and cell entries. Stage 2 builds an 8-light, 256-pixel cube map on the Present tick
-(the engine renderer's swap chain), with a preview page; the shader edit and occlusion apply
-are still out of scope.
-
-Status: Stage 2 implemented but not built or validated in game. The user builds and tests.
+The goal is to fix light bleed by occluding flagged lights behind static objects.
 
 ## Requirements
 
