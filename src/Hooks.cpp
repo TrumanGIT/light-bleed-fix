@@ -97,8 +97,6 @@ void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action, const char*
     logger::info("{} ref={:08X} baseType={} static=true thread={} lightsWithin1000={}{}",
         a_action, a_ref->GetFormID(), Manager::FormTypeName(type),
         GetCurrentThreadId(), count, a_extra != nullptr ? a_extra : "");
-
-    Manager::MarkNearbyDirty(a_ref, true);
 }
 
 std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>* a_entry, void* a_lockOwner, void* a_lockIndex, std::int32_t a_flags) {
@@ -164,8 +162,6 @@ RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_para
                     GetCurrentThreadId());
             }
         }
-
-        Manager::g_queue.Push(Manager::EventKind::Add, a_light);
     }
 
     return result;
@@ -225,8 +221,6 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
             Manager::g_registry.Erase(light);
             Manager::g_renderQueue.Push(Manager::EventKind::Release, light);
         }
-
-        Manager::g_queue.Push(Manager::EventKind::Add, light);
     }
 
     return light;
@@ -294,6 +288,29 @@ void DisableNoWaitHook(void* a_this, bool a_disable) {
 
 namespace Hooks {
 
+void PlayerCharacter_Update::thunk(RE::PlayerCharacter* player, float delta)
+{
+    func(player, delta);
+
+    if (!player) {
+        static bool warned = false;
+        if (!warned) { logger::warn("PlayerUpdate: player is null"); warned = true; }
+        return;
+    }
+
+    static bool first = true;
+    if (first) { logger::info("PlayerUpdate tid={}", GetCurrentThreadId()); first = false; }
+
+    LightBleedFix::OnGameFrame(delta);
+}
+
+void PlayerCharacter_Update::Install()
+{
+    func = REL::Relocation<std::uintptr_t>(RE::PlayerCharacter::VTABLE[0])
+        .write_vfunc(0xAD, thunk);
+    logger::info("PlayerCharacter::Update hook installed");
+}
+
 bool Install() {
     static std::atomic<bool> installed{ false };
     if (installed.load()) {
@@ -349,6 +366,8 @@ bool Install() {
     const auto kDisableNoWait = moduleBase + (0x140665EC0 - 0x140000000);
     g_disableCallerTrampoline = reinterpret_cast<DisableCallerFn>(clib_utilsQTR::write_prologue_hook(kDisableCaller, &DisableCallerHook));
     g_disableNoWaitTrampoline = reinterpret_cast<DisableNoWaitFn>(clib_utilsQTR::write_prologue_hook(kDisableNoWait, &DisableNoWaitHook));
+
+    PlayerCharacter_Update::Install();
 
     const bool ok = g_removeLightTrampoline != nullptr && g_addLightTrampoline != nullptr &&
         g_createPointLightTrampoline != nullptr && g_enableTrampoline != nullptr && g_disableTrampoline != nullptr &&
