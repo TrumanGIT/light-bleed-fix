@@ -512,6 +512,10 @@ CubeDepthMap::RenderOutcome CubeDepthMap::Render(RE::NiLight* a_light, const Man
         return outcome;
     }
 
+    if (slotSRVs[a_slot][0].get() == nullptr) {
+        CreateLayerSRVs(a_light, a_slot, a_entry.generation);
+    }
+
     const auto start = std::chrono::steady_clock::now();
 
     float radius = 0.0f;
@@ -813,8 +817,14 @@ void CubeDepthMap::CreateLayerSRVs(RE::NiLight* a_light, std::uint32_t a_slot, s
 {
 	auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 	if (renderer == nullptr) return;
+
 	ID3D11Device* device = GetD3DDevice();
 	if (device == nullptr) return;
+	
+	if (cubeTexture.get() == nullptr) {
+        logger::error("[LBF] cube: CreateLayerSRVs called before cube texture exists slot={}", a_slot);
+        return;
+    }
 
 	for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
 		D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
@@ -839,15 +849,13 @@ std::uint32_t CubeDepthMap::AcquireSlot(RE::NiLight* a_light, std::uint32_t a_ge
 {
 	const std::lock_guard<std::mutex> lock(slotMutex);
 	for (std::uint32_t slot = 0; slot < maxLights; ++slot) {
-		if (slotOwner[slot] == nullptr) {
-			slotOwner[slot] = a_light;
-			CreateLayerSRVs(a_light, slot, a_generation);
-			return slot;
-		}
-		if (slotOwner[slot] == a_light) {
-			CreateLayerSRVs(a_light, slot, a_generation);
-			return slot;
-		}
+        if (slotOwner[slot] == nullptr) {
+            slotOwner[slot] = a_light;
+            return slot;
+        }
+        if (slotOwner[slot] == a_light) {
+            return slot;
+        }
 	}
 	return kNoSlot;
 }
