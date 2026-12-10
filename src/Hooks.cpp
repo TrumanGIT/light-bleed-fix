@@ -379,6 +379,7 @@ bool Install() {
     g_disableNoWaitTrampoline = reinterpret_cast<DisableNoWaitFn>(clib_utilsQTR::write_prologue_hook(kDisableNoWait, &DisableNoWaitHook));
 
     PlayerCharacter_Update::Install();
+    BSLightingShader_SetupGeometry::Install();
 
     const bool ok = g_removeLightTrampoline != nullptr && g_addLightTrampoline != nullptr &&
         g_createPointLightTrampoline != nullptr && g_enableTrampoline != nullptr && g_disableTrampoline != nullptr &&
