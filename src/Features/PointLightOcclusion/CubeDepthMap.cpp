@@ -870,6 +870,7 @@ void CubeDepthMap::NotifySetupGeometry() {
 }
 
 void CubeDepthMap::RefreshOccluders() {
+    if (!initialized || !Manager::g_featureEnabled.load()) return;
     if (frameId == lastRefreshFrameId) {
         return;
     }
@@ -877,7 +878,7 @@ void CubeDepthMap::RefreshOccluders() {
 
     std::array<OccluderLight, kMaxOccluders> refreshed{};
     // The registry mutex is held for the scan; dereference light only inside it.
-    g_registry.ForEach([&](RE::NiLight* a_light, const Manager::Entry& a_entry) {
+    Manager::g_registry.ForEach([&](RE::NiLight* a_light, const Manager::Entry& a_entry) {
         if (a_light == nullptr || !a_entry.built || !a_entry.hasSlot) {
             return;
         }
