@@ -202,6 +202,7 @@ inline std::atomic<RE::NiLight*> g_selectedLight{ nullptr };
 inline std::atomic<bool> g_rebuildRequested{ false };
 inline std::atomic<float> g_contrast{ 1.0f };
 inline std::atomic<float> g_settleSeconds{ 0.3f };
+inline std::atomic<float> g_softness{ 4.0f };
 inline std::atomic<std::uint64_t> g_uIFrames{ 0 };
 inline CubeDepthMap g_cubeDepthMap;
 

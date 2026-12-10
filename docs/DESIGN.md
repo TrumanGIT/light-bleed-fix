@@ -37,7 +37,8 @@ new address mapping or relocation ID was introduced.
 ## Counters
 
 `DebugCounters` logs SetupGeometry calls, binds, frame ids, bind dirty state, and occluder
-table refreshes once per second.
+table refreshes once per second. Softness 0 uses the single-tap path; with Softness > 0
+each lit pixel on a flagged light costs 8 cube samples.
 
 ## Lifecycle
 

@@ -163,6 +163,8 @@ void SaveIni() {
     WriteIniString("CubeSize", buffer);
     std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_contrast.load());
         WriteIniString("Contrast", buffer);
+        std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_softness.load());
+        WriteIniString("Softness", buffer);
         std::snprintf(buffer, sizeof(buffer), "%.2f", Manager::g_settleSeconds.load());
         WritePrivateProfileStringA("General", "fSettleSeconds", buffer, IniPath().c_str());
         logger::info("[LBF] INI saved {}", IniPath());
@@ -178,6 +180,10 @@ void LoadSettings() {
     char contrastBuffer[32];
     const auto copied = GetPrivateProfileStringA("LightBleedFix", "Contrast", contrastDefault, contrastBuffer, sizeof(contrastBuffer), path.c_str());
     Manager::g_contrast.store(copied > 0 && copied < sizeof(contrastBuffer) ? std::strtof(contrastBuffer, nullptr) : 1.0f);
+    char softnessBuf[32]{};
+    GetPrivateProfileStringA("LightBleedFix", "Softness", "4.0", softnessBuf, sizeof(softnessBuf), path.c_str());
+    const float softness = std::strtof(softnessBuf, nullptr);
+    Manager::g_softness.store(softness < 0.0f ? 0.0f : (softness > 32.0f ? 32.0f : softness));
     const auto maxLights = static_cast<std::uint32_t>(
         GetPrivateProfileIntA("LightBleedFix", "MaxLights", 8, path.c_str()));
     const auto cubeSize = static_cast<std::uint32_t>(
@@ -293,6 +299,14 @@ void __stdcall DrawLightBleedPage() {
         float settle = Manager::g_settleSeconds.load();
         if (ImGuiMCP::SliderFloat("Settle Seconds", &settle, 0.1f, 2.0f, "%.2f")) {
             Manager::g_settleSeconds.store(settle);
+        }
+
+        float softness = Manager::g_softness.load();
+        if (ImGuiMCP::SliderFloat("Shadow softness (units)", &softness, 0.0f, 24.0f, "%.1f")) {
+            Manager::g_softness.store(softness);
+            char softnessIni[32];
+            std::snprintf(softnessIni, sizeof(softnessIni), "%.1f", softness);
+            WriteIniString("Softness", softnessIni);
         }
 
     if (Manager::g_selectedLight.load() != nullptr) {
