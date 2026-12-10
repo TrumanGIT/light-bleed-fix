@@ -98,17 +98,17 @@ constexpr UINT kScopedCBSlots = 2;
 
 ID3D11Device* GetD3DDevice()
 {
-    auto* rendererData = RE::BSGraphics::Renderer::GetRendererData();
-    return rendererData != nullptr
-        ? reinterpret_cast<ID3D11Device*>(rendererData->forwarder)
+    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+    return renderer != nullptr
+        ? reinterpret_cast<ID3D11Device*>(renderer->GetRuntimeData().forwarder)
         : nullptr;
 }
 
 ID3D11DeviceContext* GetD3DContext()
 {
-    auto* rendererData = RE::BSGraphics::Renderer::GetRendererData();
-    return rendererData != nullptr
-        ? reinterpret_cast<ID3D11DeviceContext*>(rendererData->context)
+    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+    return renderer != nullptr
+        ? reinterpret_cast<ID3D11DeviceContext*>(renderer->GetRuntimeData().context)
         : nullptr;
 }
 
@@ -343,13 +343,7 @@ CubeDepthMap::BuildResult CubeDepthMap::BuildLight(RE::NiLight* a_light, Manager
 				++skippedSkinned;
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
-			bool hasAlpha = false;
-			for (const auto& property : runtime.properties) {
-				if (property.get() != nullptr && property.get()->GetType() == RE::NiProperty::Type::kAlpha) {
-					hasAlpha = true;
-					break;
-				}
-			}
+			const bool hasAlpha = runtime.alphaProperty.get() != nullptr;
 			if (hasAlpha) {
 				++skippedAlpha;
 				return RE::BSVisit::BSVisitControl::kContinue;

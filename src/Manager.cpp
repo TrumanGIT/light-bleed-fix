@@ -774,12 +774,13 @@ void RequestRebuild(RE::NiLight* a_light) {
 void InstallPresentHook() {
     if (g_presentInstalled.load()) return;
 
-    auto* rendererData = RE::BSGraphics::Renderer::GetRendererData();
-    if (rendererData == nullptr) {
-        logger::error("[LBF] Present hook: renderer data unavailable");
+    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+    if (renderer == nullptr) {
+        logger::error("[LBF] Present hook: renderer unavailable");
         return;
     }
-    auto* swapChain = reinterpret_cast<::IDXGISwapChain*>(rendererData->renderWindows[0].swapChain);
+    auto& runtimeData = renderer->GetRuntimeData();
+    auto* swapChain = reinterpret_cast<::IDXGISwapChain*>(runtimeData.renderWindows[0].swapChain);
     if (swapChain == nullptr) {
         logger::error("[LBF] Present hook: swap chain unavailable at kDataLoaded");
         return;
