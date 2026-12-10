@@ -12,16 +12,6 @@
 
 namespace {
 
-Hooks::RemoveLightCoreFn g_removeLightTrampoline = nullptr;
-Hooks::AddLightFn g_addLightTrampoline = nullptr;
-Hooks::CreatePointLightFn g_createPointLightTrampoline = nullptr;
-Hooks::EnableFn g_enableTrampoline = nullptr;
-Hooks::DisableFn g_disableTrampoline = nullptr;
-
-using DisableCallerFn = void (*)(void* a_this, void* a_params);
-using DisableNoWaitFn = void (*)(void* a_this, bool a_disable);
-DisableCallerFn g_disableCallerTrampoline = nullptr;
-DisableNoWaitFn g_disableNoWaitTrampoline = nullptr;
 inline thread_local bool g_inDisableHook = false;
 
 struct ScopedDisableGuard {
@@ -102,7 +92,21 @@ void LogStaticChange(RE::TESObjectREFR* a_ref, const char* a_action, const char*
         GetCurrentThreadId(), count, a_extra != nullptr ? a_extra : "");
 }
 
-std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>* a_entry, void* a_lockOwner, void* a_lockIndex, std::int32_t a_flags) {
+template <class Hook>
+bool InstallDetour(REL::RelocationID a_id, const char* a_name) {
+    const auto src = a_id.address();
+    const auto original = clib_utilsQTR::write_prologue_hook(src, &Hook::thunk);
+    if (original == 0) { logger::error("{} hook failed", a_name); return false; }
+    Hook::func = original;
+    logger::info("{} hook installed address={:x} original={:x}", a_name, src, original);
+    return true;
+}
+
+} // namespace
+
+namespace Hooks {
+
+std::uint64_t ShadowSceneNode_RemoveLight::thunk(RE::ShadowSceneNode* a_this, const RE::NiPointer<RE::BSLight>* a_entry, void* a_lockOwner, void* a_lockIndex, std::int32_t a_flags) {
     RE::NiLight* light = nullptr;
     if (a_entry != nullptr && *a_entry != nullptr) {
         if (auto* bsLight = (*a_entry).get()) {
@@ -121,14 +125,11 @@ std::uint64_t RemoveLightCoreHook(void* a_this, const RE::NiPointer<RE::BSLight>
         Manager::g_renderQueue.Push(Manager::EventKind::Release, light);
     }
 
-    if (g_removeLightTrampoline == nullptr) {
-        return 0;
-    }
-    return g_removeLightTrampoline(a_this, a_entry, a_lockOwner, a_lockIndex, a_flags);
+    return func(a_this, a_entry, a_lockOwner, a_lockIndex, a_flags);
 }
 
-RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_params) {
-    RE::BSLight* result = g_addLightTrampoline != nullptr ? g_addLightTrampoline(a_this, a_light, a_params) : nullptr;
+RE::BSLight* ShadowSceneNode_AddLight::thunk(RE::ShadowSceneNode* a_this, RE::NiLight* a_light, const RE::ShadowSceneNode::LIGHT_CREATE_PARAMS& a_params) {
+    RE::BSLight* result = func(a_this, a_light, a_params);
 
     if (a_light != nullptr) {
         auto* overlay = LBF::GetOverlay(a_light);
@@ -170,10 +171,8 @@ RE::BSLight* AddLightHook(void* a_this, RE::NiLight* a_light, const void* a_para
     return result;
 }
 
-RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* a_ref, void* a_root, bool a_b4, bool a_b5, bool a_b6) {
-    RE::NiLight* light = g_createPointLightTrampoline != nullptr
-        ? g_createPointLightTrampoline(a_ligh, a_ref, a_root, a_b4, a_b5, a_b6)
-        : nullptr;
+RE::NiLight* CreatePointLight::thunk(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* a_ref, void* a_root, bool a_b4, bool a_b5, bool a_b6) {
+    RE::NiLight* light = func(a_ligh, a_ref, a_root, a_b4, a_b5, a_b6);
 
     if (a_ligh != nullptr && a_ref != nullptr && light != nullptr) {
         const auto flags = a_ligh->data.flags.underlying();
@@ -223,67 +222,51 @@ RE::NiLight* CreatePointLightHook(RE::TESObjectLIGH* a_ligh, RE::TESObjectREFR* 
     return light;
 }
 
-void EnableHook(RE::TESObjectREFR* a_this, bool a_resetInventory) {
+void TESObjectREFR_Enable::thunk(RE::TESObjectREFR* a_this, bool a_resetInventory) {
     LogStaticChange(a_this, "Enable", a_resetInventory ? " resetInventory=true" : " resetInventory=false");
-    if (g_enableTrampoline != nullptr) {
-        g_enableTrampoline(a_this, a_resetInventory);
-    }
+    func(a_this, a_resetInventory);
 }
 
-void DisableHook(RE::TESObjectREFR* a_this) {
+void TESObjectREFR_Disable::thunk(RE::TESObjectREFR* a_this) {
     if (g_inDisableHook) {
-        if (g_disableTrampoline != nullptr) {
-            g_disableTrampoline(a_this);
-        }
+        func(a_this);
         return;
     }
 
     ScopedDisableGuard guard{ g_inDisableHook };
     LogStaticChange(a_this, "Disable");
-    if (g_disableTrampoline != nullptr) {
-        g_disableTrampoline(a_this);
-    }
+    func(a_this);
 }
 
-void DisableCallerHook(void* a_this, void* a_params) {
-     auto* ref = static_cast<RE::TESObjectREFR*>(a_this);
+void TESObjectREFR_DisableCaller::thunk(RE::TESObjectREFR* a_this, void* a_params) {
     const auto* params = static_cast<const std::uint8_t*>(a_params);
     const auto flags = params != nullptr ? *reinterpret_cast<const std::uint32_t*>(params + 0x44) : 0u;
     const auto extra = params != nullptr ? static_cast<unsigned>(params[0x48]) : 0u;
     logger::info("DisableCaller ref={:08X} baseType={} flags={:08X} extra={:02X} thread={}",
-        ref != nullptr ? ref->GetFormID() : 0u,
-        BaseTypeName(ref),
+        a_this != nullptr ? a_this->GetFormID() : 0u,
+        BaseTypeName(a_this),
         flags,
         extra,
         GetCurrentThreadId());
 
     if ((flags & 0x8000020) != 0 && ((extra >> 2) & 1) == 0) {
         const auto disable = (~((flags >> 5) & 1)) & 1;
-        LogStaticChange(ref, disable ? "Disable" : "Enable");
+        LogStaticChange(a_this, disable ? "Disable" : "Enable");
     }
-    if (g_disableCallerTrampoline != nullptr) {
-        g_disableCallerTrampoline(a_this, a_params);
-    }
+    func(a_this, a_params);
 }
 
-void DisableNoWaitHook(void* a_this, bool a_disable) {
-     auto* ref = static_cast<RE::TESObjectREFR*>(a_this);
+void TESObjectREFR_DisableNoWait::thunk(RE::TESObjectREFR* a_this, bool a_disable) {
     logger::info("DisableNoWait ref={:08X} baseType={} disable={} thread={}",
-        ref != nullptr ? ref->GetFormID() : 0u,
-        BaseTypeName(ref),
+        a_this != nullptr ? a_this->GetFormID() : 0u,
+        BaseTypeName(a_this),
         a_disable ? "true" : "false",
         GetCurrentThreadId());
     if (a_disable) {
-        LogStaticChange(ref, "Disable");
+        LogStaticChange(a_this, "Disable");
     }
-    if (g_disableNoWaitTrampoline != nullptr) {
-        g_disableNoWaitTrampoline(a_this, a_disable);
-    }
+    func(a_this, a_disable);
 }
-
-} // namespace
-
-namespace Hooks {
 
 void PlayerCharacter_Update::thunk(RE::PlayerCharacter* player, float delta)
 {
@@ -301,11 +284,12 @@ void PlayerCharacter_Update::thunk(RE::PlayerCharacter* player, float delta)
     LightBleedFix::OnGameFrame(delta);
 }
 
-void PlayerCharacter_Update::Install()
+bool PlayerCharacter_Update::Install()
 {
     func = REL::Relocation<std::uintptr_t>(RE::PlayerCharacter::VTABLE[0])
         .write_vfunc(0xAD, thunk);
-    logger::info("PlayerCharacter::Update hook installed");
+    logger::info("PlayerCharacter::Update hook installed slot=0xAD");
+    return true;
 }
 
 
@@ -314,9 +298,38 @@ void BSLightingShader_SetupGeometry::thunk(RE::BSShader* a_this, RE::BSRenderPas
     Manager::g_cubeDepthMap.BindForLighting();
 }
 
-void BSLightingShader_SetupGeometry::Install() {
+bool BSLightingShader_SetupGeometry::Install() {
     func = REL::Relocation<std::uintptr_t>(RE::VTABLE_BSLightingShader[0]).write_vfunc(0x6, thunk);
-    logger::info("BSLightingShader::SetupGeometry hook installed");
+    logger::info("BSLightingShader::SetupGeometry hook installed slot=0x6");
+    return true;
+}
+
+bool ShadowSceneNode_RemoveLight::Install() {
+    return InstallDetour<ShadowSceneNode_RemoveLight>(RELOCATION_ID(99698, 106332), "ShadowSceneNode::RemoveLight");
+}
+
+bool ShadowSceneNode_AddLight::Install() {
+    return InstallDetour<ShadowSceneNode_AddLight>(RELOCATION_ID(99692, 106326), "ShadowSceneNode::AddLight");
+}
+
+bool CreatePointLight::Install() {
+    return InstallDetour<CreatePointLight>(RELOCATION_ID(17208, 17610), "CreatePointLight");
+}
+
+bool TESObjectREFR_Enable::Install() {
+    return InstallDetour<TESObjectREFR_Enable>(RELOCATION_ID(19373, 19800), "TESObjectREFR::Enable");
+}
+
+bool TESObjectREFR_Disable::Install() {
+    return InstallDetour<TESObjectREFR_Disable>(RELOCATION_ID(19374, 19801), "TESObjectREFR::Disable");
+}
+
+bool TESObjectREFR_DisableCaller::Install() {
+    return InstallDetour<TESObjectREFR_DisableCaller>(RELOCATION_ID(19130, 19532), "TESObjectREFR::DisableCaller");
+}
+
+bool TESObjectREFR_DisableNoWait::Install() {
+    return InstallDetour<TESObjectREFR_DisableNoWait>(RELOCATION_ID(36332, 37322), "TESObjectREFR::DisableNoWait");
 }
 
 bool Install() {
@@ -326,9 +339,8 @@ bool Install() {
     }
 
     logger::info("runtime version={}", Manager::g_runtimeVersion.string("."));
-    if (Manager::g_runtimeVersion != REL::Version{ 1, 6, 1170, 0 }) {
-        logger::error("unsupported runtime {} (expected 1.6.1170); not installing hooks",
-            Manager::g_runtimeVersion.string("."));
+    if (REL::Module::IsVR()) {
+        logger::error("VR not supported");
         return false;
     }
 
@@ -356,40 +368,17 @@ bool Install() {
         logger::warn("shipped Lighting.hlsl targets CS 1.8.4.0");
     }
 
-    const auto moduleBase = REL::Module::get().base();
-    const auto kRemoveLightCore = moduleBase + (0x1414A1250 - 0x140000000);
-    const auto kAddLight = moduleBase + (0x1414A0940 - 0x140000000);
-    const auto kCreatePointLight = moduleBase + (0x14026EC50 - 0x140000000);
-    const auto kEnable = moduleBase + (0x1402EC2B0 - 0x140000000);
-    // 0x1402EC7E0 is TESObjectREFR::Disable(); 0x1402ECDA0 is ResetInventory(bool) and is not hooked.
-    const auto kDisable = moduleBase + (0x1402EC7E0 - 0x140000000);
-
-    g_removeLightTrampoline = reinterpret_cast<RemoveLightCoreFn>(clib_utilsQTR::write_prologue_hook(kRemoveLightCore, &RemoveLightCoreHook));
-    g_addLightTrampoline = reinterpret_cast<AddLightFn>(clib_utilsQTR::write_prologue_hook(kAddLight, &AddLightHook));
-    g_createPointLightTrampoline = reinterpret_cast<CreatePointLightFn>(clib_utilsQTR::write_prologue_hook(kCreatePointLight, &CreatePointLightHook));
-    g_enableTrampoline = reinterpret_cast<EnableFn>(clib_utilsQTR::write_prologue_hook(kEnable, &EnableHook));
-    g_disableTrampoline = reinterpret_cast<DisableFn>(clib_utilsQTR::write_prologue_hook(kDisable, &DisableHook));
-
-    const auto kDisableCaller = moduleBase + (0x1402DAEE0 - 0x140000000);
-    const auto kDisableNoWait = moduleBase + (0x140665EC0 - 0x140000000);
-    g_disableCallerTrampoline = reinterpret_cast<DisableCallerFn>(clib_utilsQTR::write_prologue_hook(kDisableCaller, &DisableCallerHook));
-    g_disableNoWaitTrampoline = reinterpret_cast<DisableNoWaitFn>(clib_utilsQTR::write_prologue_hook(kDisableNoWait, &DisableNoWaitHook));
-
-    PlayerCharacter_Update::Install();
-    BSLightingShader_SetupGeometry::Install();
-
-    const bool ok = g_removeLightTrampoline != nullptr && g_addLightTrampoline != nullptr &&
-        g_createPointLightTrampoline != nullptr && g_enableTrampoline != nullptr && g_disableTrampoline != nullptr &&
-        g_disableCallerTrampoline != nullptr && g_disableNoWaitTrampoline != nullptr;
-
-    logger::info("hooks installed remove={:x} add={:x} create={:x} enable={:x} disable={:x} disableCaller={:x} disableNoWait={:x}",
-        reinterpret_cast<std::uintptr_t>(g_removeLightTrampoline),
-        reinterpret_cast<std::uintptr_t>(g_addLightTrampoline),
-        reinterpret_cast<std::uintptr_t>(g_createPointLightTrampoline),
-        reinterpret_cast<std::uintptr_t>(g_enableTrampoline),
-        reinterpret_cast<std::uintptr_t>(g_disableTrampoline),
-        reinterpret_cast<std::uintptr_t>(g_disableCallerTrampoline),
-        reinterpret_cast<std::uintptr_t>(g_disableNoWaitTrampoline));
+    // Hooks are installed at kPostPostLoad, before other threads can run the target (Hooks.h requires this).
+    bool ok = true;
+    ok &= ShadowSceneNode_RemoveLight::Install();
+    ok &= ShadowSceneNode_AddLight::Install();
+    ok &= CreatePointLight::Install();
+    ok &= TESObjectREFR_Enable::Install();
+    ok &= TESObjectREFR_Disable::Install();
+    ok &= TESObjectREFR_DisableCaller::Install();
+    ok &= TESObjectREFR_DisableNoWait::Install();
+    ok &= PlayerCharacter_Update::Install();
+    ok &= BSLightingShader_SetupGeometry::Install();
 
     if (ok) {
         installed.store(true);

@@ -1,5 +1,13 @@
 #include "logger.h"
 #include "Manager.h"
+#include <SKSE/Interfaces.h>
+
+SKSEPluginInfo(
+    PluginName("LightBleedFix")
+    PluginVersion(REL::Version{ 0, 1, 0, 0 })
+    UsesAddressLibrary()
+    UsesNoStructs()
+);
 
 void OnMessage(SKSE::MessagingInterface::Message* a_message) {
     switch (a_message->type) {

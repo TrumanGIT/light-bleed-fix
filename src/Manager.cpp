@@ -83,32 +83,20 @@ void CrossCheckScene() {
         unavailable = false;
     }
 
-    struct LightArray {
-        RE::NiPointer<RE::BSLight>* data{};
-        std::uint32_t capacity{};
-        std::uint32_t pad{};
-        std::uint32_t size{};
-        std::uint32_t tail{};
-    };
-    static_assert(sizeof(LightArray) == 0x18);
-
-    const auto* base = reinterpret_cast<const std::uint8_t*>(scene);
-    const auto* list1 = reinterpret_cast<const LightArray*>(base + 0x130);
-    const auto* list2 = reinterpret_cast<const LightArray*>(base + 0x148);
+    const auto& runtime = scene->GetRuntimeData();
 
     std::unordered_set<RE::NiLight*> inScene;
     std::unordered_set<RE::NiLight*> inSceneFlagged;
-    auto collect = [&](const LightArray* list) {
-        if (list == nullptr || list->data == nullptr) {
-            return;
-        }
-        const auto count = list->size < list->capacity ? list->size : list->capacity;
-        for (std::uint32_t i = 0; i < count; ++i) {
-            RE::BSLight* bsLight = list->data[i].get();
-            if (bsLight == nullptr) {
+    auto collect = [&](const RE::BSTArray<RE::NiPointer<RE::BSLight>>& list) {
+        for (auto& bsLight : list) {
+            if (!bsLight) {
                 continue;
             }
-            RE::NiLight* light = bsLight->light.get();
+            RE::BSLight* bsLightObj = bsLight.get();
+            if (bsLightObj == nullptr) {
+                continue;
+            }
+            RE::NiLight* light = bsLightObj->light.get();
             if (light == nullptr) {
                 continue;
             }
@@ -120,8 +108,8 @@ void CrossCheckScene() {
             }
         }
     };
-    collect(list1);
-    collect(list2);
+    collect(runtime.activeLights);
+    collect(runtime.unk148);
 
     std::unordered_set<RE::NiLight*> registered;
     g_registry.ForEach([&](RE::NiLight* light, const Entry&) {

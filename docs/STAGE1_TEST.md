@@ -11,9 +11,9 @@ something Stage 1 should visually change. Expected result is log lines, not a vi
   (`ApoParWall01`, +X side).
 - Capture the SKSE log; keep plugin logging at verbose enough to see registration, cell-enter,
   threshold, backstop, enable/disable, and removal lines.
-- Runtime/CS: expect `runtime version=1.6.1170.0` and either
-  `CommunityShaders loaded version=...` or, if CommunityShaders.dll is absent, an error and no
-  hooks/worker. If the runtime is not 1.6.1170, expect an error and no hook installation.
+- Runtime/CS: the plugin logs `runtime version=...` and does not require 1.6.1170; it installs
+  hooks if CommunityShaders.dll is loaded and warns when it is not 1.8.4.0. If
+  CommunityShaders.dll is absent, expect an error and no hook installation.
 - Baseline log lines to expect:
   - one sink registration line (and a skip line if the data-loaded path fires again);
   - cell-enter lines: cell form ID, `IsInteriorCell()`, timestamp/ms;
@@ -162,9 +162,10 @@ The plugin reads `[LightBleedFix] DebugSceneCrossCheck` (default `0`) from
 DebugSceneCrossCheck=1
 ```
 
-When enabled, the Stage 1 worker checks once per second. It reads the ShadowSceneNode lists
-at `+0x130` (count `+0x140`) and `+0x148` (count `+0x158`), resolves each BSLight's NiLight
-at `BSLight+0x48`, and compares those pointers with the registry. Only flagged scene lights
+When enabled, the Stage 1 worker checks once per second. It reads the scene's runtime light
+list through `BSShadowSceneNode::GetRuntimeData()` (`activeLights` and `unk148`, both
+`BSTArray<NiPointer<BSLight>>`), resolves each BSLight's NiLight at `BSLight+0x48`, and compares
+those pointers with the registry. Only flagged scene lights
 (runtime flag/marker, or LIGH record bleedFix bit without the exclusion bits) are reported as
 `scene-not-registered`; unflagged scene lights are ignored. It logs:
 
@@ -184,7 +185,7 @@ light is removed.
 
 ## Notes
 
-- Disable hook target: `0x1402EC7E0` (`TESObjectREFR::Disable()`, no bool). `0x1402ECDA0` is `ResetInventory(bool)` and is intentionally not hooked.
+- Disable hook target: AE ID 19801 / `0x1402EC7E0` (`TESObjectREFR::Disable()`, no bool); SE ID 19374 / `0x1402986B0`. `0x1402ECDA0` is `ResetInventory(bool)` and is intentionally not hooked.
 - If a cell-enter line is missing for a load or a move, check whether the sink was skipped as
   "already registered" — the guard must not suppress a legitimate new cell entry, only duplicate
   registration.
