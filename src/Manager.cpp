@@ -26,7 +26,7 @@
 #include "RE/S/ShadowSceneNode.h"
 #include "RE/T/TESObjectCELL.h"
 #include "SKSE/API.h"
-#include "SKSEMenuFramework.h"
+#include "MCP.h"
 #include "clibqtrutils/hooks.h"
 
 namespace Manager {
@@ -134,6 +134,34 @@ namespace Manager {
 
     }  // namespace
 
+    void WriteIniString(const char* a_key, const char* a_value) {
+        WritePrivateProfileStringA("LightBleedFix", a_key, a_value, IniPath().c_str());
+    }
+
+    void SaveIni() {
+        WriteIniString("Enabled", Manager::g_featureEnabled.load() ? "1" : "0");
+        WriteIniString("DebugSceneCrossCheck", DebugSceneCrossCheckEnabled() ? "1" : "0");
+        WriteIniString("BindEveryDraw", Manager::g_bindEveryDraw.load() ? "1" : "0");
+        WriteIniString("DebugCounters", Manager::g_debugCounters.load() ? "1" : "0");
+        char debugViewBuffer[16];
+        std::snprintf(debugViewBuffer, sizeof(debugViewBuffer), "%d", Manager::g_debugView.load());
+        WriteIniString("DebugView", debugViewBuffer);
+        char buffer[32];
+        std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetMaxLights());
+        WriteIniString("MaxLights", buffer);
+        std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetCubeSize());
+        WriteIniString("CubeSize", buffer);
+        std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_minOccluderRadius.load());
+        WriteIniString("MinOccluderRadius", buffer);
+        std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_contrast.load());
+        WriteIniString("Contrast", buffer);
+        std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_softness.load());
+        WriteIniString("Softness", buffer);
+        std::snprintf(buffer, sizeof(buffer), "%.2f", Manager::g_settleSeconds.load());
+        WritePrivateProfileStringA("General", "fSettleSeconds", buffer, IniPath().c_str());
+        logger::info("[LBF] INI saved {}", IniPath());
+    }
+
     std::unordered_set<RE::NiLight*> GetActiveLights() {
         std::unordered_set<RE::NiLight*> active;
         const auto& shaderManager = RE::BSShaderManager::State::GetSingleton();
@@ -202,33 +230,6 @@ namespace Manager {
             });
         }
 
-        void WriteIniString(const char* a_key, const char* a_value) {
-            WritePrivateProfileStringA("LightBleedFix", a_key, a_value, IniPath().c_str());
-        }
-
-        void SaveIni() {
-            WriteIniString("Enabled", Manager::g_featureEnabled.load() ? "1" : "0");
-            WriteIniString("DebugSceneCrossCheck", DebugSceneCrossCheckEnabled() ? "1" : "0");
-            WriteIniString("BindEveryDraw", Manager::g_bindEveryDraw.load() ? "1" : "0");
-            WriteIniString("DebugCounters", Manager::g_debugCounters.load() ? "1" : "0");
-            char debugViewBuffer[16];
-            std::snprintf(debugViewBuffer, sizeof(debugViewBuffer), "%d", Manager::g_debugView.load());
-            WriteIniString("DebugView", debugViewBuffer);
-            char buffer[32];
-            std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetMaxLights());
-            WriteIniString("MaxLights", buffer);
-            std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetCubeSize());
-            WriteIniString("CubeSize", buffer);
-            std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_minOccluderRadius.load());
-            WriteIniString("MinOccluderRadius", buffer);
-            std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_contrast.load());
-            WriteIniString("Contrast", buffer);
-            std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_softness.load());
-            WriteIniString("Softness", buffer);
-            std::snprintf(buffer, sizeof(buffer), "%.2f", Manager::g_settleSeconds.load());
-            WritePrivateProfileStringA("General", "fSettleSeconds", buffer, IniPath().c_str());
-            logger::info("[LBF] INI saved {}", IniPath());
-        }
 
         void LoadSettings() {
             const auto path = IniPath();
@@ -272,176 +273,6 @@ namespace Manager {
                 Manager::g_cubeDepthMap.GetCubeSize(), Manager::g_settleSeconds.load(), Manager::g_debugView.load());
         }
 
-        void __stdcall DrawLightBleedPage() {
-            if (!SKSEMenuFramework::IsInstalled()) {
-                ImGuiMCP::Text("SKSEMenuFramework is not installed");
-                return;
-            }
-
-            bool enabled = Manager::g_featureEnabled.load();
-            if (ImGuiMCP::Checkbox("Enable Light Bleed Fix", &enabled)) {
-                Manager::g_featureEnabled.store(enabled);
-                WriteIniString("Enabled", enabled ? "1" : "0");
-            }
-
-            bool bindEveryDraw = Manager::g_bindEveryDraw.load();
-            if (ImGuiMCP::Checkbox("Bind SRVs every draw (BindEveryDraw)", &bindEveryDraw)) {
-                Manager::g_bindEveryDraw.store(bindEveryDraw);
-                WriteIniString("BindEveryDraw", bindEveryDraw ? "1" : "0");
-            }
-
-            bool debugCounters = Manager::g_debugCounters.load();
-            if (ImGuiMCP::Checkbox("Debug counters (DebugCounters)", &debugCounters)) {
-                Manager::g_debugCounters.store(debugCounters);
-                WriteIniString("DebugCounters", debugCounters ? "1" : "0");
-            }
-            int debugView = Manager::g_debugView.load();
-            static const char* debugViewItems[] = {"0 normal",      "1 unmatched=0",  "2 matched=0",
-                                                   "3 radius test", "4 stored=1 tap", "5 dist=1 tap"};
-            if (ImGuiMCP::Combo("Debug view (DebugView)", &debugView, debugViewItems, 6)) {
-                Manager::g_debugView.store(debugView);
-                char debugViewIni[16];
-                std::snprintf(debugViewIni, sizeof(debugViewIni), "%d", debugView);
-                WriteIniString("DebugView", debugViewIni);
-            }
-
-            ImGuiMCP::Separator();
-            ImGuiMCP::Text("Registered lights (%d)", static_cast<int>(Manager::g_registry.Size()));
-
-            std::vector<Manager::RegistryEntry> entries;
-            Manager::Snapshot(entries);
-
-            if (ImGuiMCP::BeginTable("##LBFLights", 9,
-                                     ImGuiMCP::ImGuiTableFlags_RowBg | ImGuiMCP::ImGuiTableFlags_Borders)) {
-                ImGuiMCP::TableSetupColumn("FormID");
-                ImGuiMCP::TableSetupColumn("Ref");
-                ImGuiMCP::TableSetupColumn("Radius");
-                ImGuiMCP::TableSetupColumn("Built");
-                ImGuiMCP::TableSetupColumn("Slot");
-                ImGuiMCP::TableSetupColumn("Shapes");
-                ImGuiMCP::TableSetupColumn("Tris");
-                ImGuiMCP::TableSetupColumn("Ms");
-                ImGuiMCP::TableSetupColumn("Actions");
-
-                for (const auto& entry : entries) {
-                    ImGuiMCP::TableNextRow();
-                    const bool selected = Manager::g_selectedLight.load() == entry.light;
-
-                    ImGuiMCP::TableNextColumn();
-                    if (ImGuiMCP::Selectable(
-                            std::format("{:08X}##{:016X}", static_cast<std::uint32_t>(entry.entry.lighFormID),
-                                        reinterpret_cast<std::uintptr_t>(entry.light))
-                                .c_str(),
-                            selected)) {
-                        Manager::g_selectedLight.store(entry.light);
-                    }
-
-                    ImGuiMCP::TableNextColumn();
-                    ImGuiMCP::Text("%08X", static_cast<std::uint32_t>(entry.entry.refFormID));
-
-                    ImGuiMCP::TableNextColumn();
-                    ImGuiMCP::Text("%.1f", entry.entry.built ? entry.entry.builtRadius : entry.entry.radius);
-
-                    ImGuiMCP::TableNextColumn();
-                    ImGuiMCP::Text("%s", entry.entry.built ? "yes" : "no");
-
-                    ImGuiMCP::TableNextColumn();
-                    if (entry.entry.built) {
-                        ImGuiMCP::Text("%u", entry.entry.cubeSlot);
-                    } else {
-                        ImGuiMCP::Text("-");
-                    }
-
-                    ImGuiMCP::TableNextColumn();
-                    ImGuiMCP::Text("%u", entry.entry.shapes);
-
-                    ImGuiMCP::TableNextColumn();
-                    ImGuiMCP::Text("%u", entry.entry.tris);
-
-                    ImGuiMCP::TableNextColumn();
-                    if (entry.entry.built) {
-                        ImGuiMCP::Text("%lld", static_cast<long long>(entry.entry.builtMs));
-                    } else {
-                        ImGuiMCP::Text("-");
-                    }
-
-                    ImGuiMCP::TableNextColumn();
-                    if (ImGuiMCP::Button("Rebuild")) {
-                        Manager::g_selectedLight.store(entry.light);
-                        Manager::g_rebuildRequested.store(true);
-                    }
-                }
-
-                ImGuiMCP::EndTable();
-            }
-
-            ImGuiMCP::Separator();
-            float contrast = Manager::g_contrast.load();
-            if (ImGuiMCP::SliderFloat("Contrast", &contrast, 0.2f, 3.0f, "%.2f")) {
-                Manager::g_contrast.store(contrast);
-            }
-
-            float settle = Manager::g_settleSeconds.load();
-            if (ImGuiMCP::SliderFloat("Settle Seconds", &settle, 0.1f, 2.0f, "%.2f")) {
-                Manager::g_settleSeconds.store(settle);
-            }
-
-            float softness = Manager::g_softness.load();
-            if (ImGuiMCP::SliderFloat("Edge softener", &softness, 0.0f, 24.0f, "%.1f")) {
-                Manager::g_softness.store(softness);
-                char softnessIni[32];
-                std::snprintf(softnessIni, sizeof(softnessIni), "%.1f", softness);
-                WriteIniString("Softness", softnessIni);
-            }
-
-            float minOccluderRadius = Manager::g_minOccluderRadius.load();
-            if (ImGuiMCP::SliderFloat("Min occluder radius", &minOccluderRadius, 0.0f, 1000.0f, "%.1f")) {
-                Manager::g_minOccluderRadius.store(minOccluderRadius);
-                char minOccluderIni[32];
-                std::snprintf(minOccluderIni, sizeof(minOccluderIni), "%.1f", minOccluderRadius);
-                WriteIniString("MinOccluderRadius", minOccluderIni);
-            }
-            if (ImGuiMCP::IsItemDeactivatedAfterEdit()) {
-                std::vector<RE::NiLight*> built;
-                Manager::g_registry.ForEach([&](RE::NiLight* light, Manager::Entry& entry) {
-                    if (entry.built) built.push_back(light);
-                });
-                for (RE::NiLight* light : built) {
-                    Manager::g_registry.MarkDirty(light);
-                }
-            }
-            if (Manager::g_selectedLight.load() != nullptr) {
-                ImGuiMCP::Text("Faces");
-                static bool textureAssumptionLogged = false;
-                for (std::uint32_t face = 0; face < 6; ++face) {
-                    auto* srv = Manager::g_cubeDepthMap.GetPreviewSRV(face);
-                    if (srv != nullptr) {
-                        if (!textureAssumptionLogged) {
-                            logger::info(
-                                "[LBF] ImTextureID assumption: ImGuiMCP::Image receives an ID3D11ShaderResourceView* "
-                                "(void*); SKSEMenuFramework.h does not establish the pointed-to type");
-                            textureAssumptionLogged = true;
-                        }
-                        ImGuiMCP::Image(srv, ImGuiMCP::ImVec2(128.0f, 128.0f));
-                    } else {
-                        ImGuiMCP::Text("face %u: no preview", face);
-                    }
-                    if (face < 5) {
-                        ImGuiMCP::SameLine();
-                    }
-                }
-            } else {
-                ImGuiMCP::Text("Select a light to see its cube faces.");
-            }
-
-            ImGuiMCP::Separator();
-            if (ImGuiMCP::Button("Save INI")) {
-                SaveIni();
-                ImGuiMCP::Text("Saved");
-            }
-
-            Manager::g_uIFrames.fetch_add(1);
-        }
 
         HRESULT __stdcall PresentHook(::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a_flags) {
             const auto tid = GetCurrentThreadId();
@@ -1421,18 +1252,6 @@ namespace Manager {
         logger::info("[LBF] main thread id={}", tid);
     }
 
-    void RegisterPage() {
-        static bool registered = false;
-        if (registered) return;
-        if (!SKSEMenuFramework::IsInstalled()) {
-            logger::warn("[LBF] SKSE Menu Framework not installed; no menu page");
-            return;
-        }
-        SKSEMenuFramework::SetSection("Light Bleed Fix");
-        SKSEMenuFramework::AddSectionItem("Settings", DrawLightBleedPage);
-        registered = true;
-        logger::info("[LBF] menu page registered section=Light Bleed Fix item=Settings");
-    }
 
     void OnPostPostLoad() {
         LoadSettings();
@@ -1447,7 +1266,7 @@ namespace Manager {
     void OnDataLoaded() {
         NoteMainThread();
         InstallPresentHook();
-        RegisterPage();
+        MCP::RegisterPage();
         Events::EnsureSinkRegistered();
     }
 
@@ -1472,7 +1291,7 @@ namespace Manager {
         g_cellState.ForceNow(cellID, interior);
         logger::info("load game: cell enter forced cell={:08X} interior={} msSinceEnter=0", cellID, interior);
         InstallPresentHook();
-        RegisterPage();
+        MCP::RegisterPage();
         Events::EnsureSinkRegistered();
     }
 
