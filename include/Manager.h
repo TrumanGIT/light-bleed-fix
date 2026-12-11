@@ -41,6 +41,7 @@ namespace Manager {
         float lastDirtyTime{};
         RE::FormID cellID{};
         std::int64_t firstSeen{};
+        std::int64_t nextRefRetryMs{};
         bool built{};
         bool rebuildRequested{};
         bool driftDirty{};

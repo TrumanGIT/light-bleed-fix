@@ -1180,6 +1180,7 @@ namespace Manager {
 
         const auto active = GetActiveLights();
         const auto now = NowSeconds();
+        const auto nowMs = NowMs();
         const auto playerPos = player->GetPosition();
         const float maxDistSq = 4096.0f * 4096.0f;
         constexpr std::uint32_t kMissingFrames = 120;
@@ -1208,6 +1209,16 @@ namespace Manager {
                 return;
             }
             entry.missingFrames = 0;
+
+            if (entry.refFormID == 0 && nowMs >= entry.nextRefRetryMs) {
+                const auto ref = ResolveLightRef(light);
+                if (ref != 0) {
+                    entry.refFormID = ref;
+                    logger::info("Runtime entry ref resolved ptr={:x} ref={:08X}",
+                                 reinterpret_cast<std::uintptr_t>(light), ref);
+                }
+                entry.nextRefRetryMs = nowMs + 1000;
+            }
             entry.position = light->world.translate;
 
             if (entry.built) {
