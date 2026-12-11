@@ -503,7 +503,7 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
             if (vertex == 0) {
                 dec0 = local;
             }
-            const RE::NiPoint3 world = tri->world * local;
+            RE::NiPoint3 world = tri->world * local;
             if (!std::isfinite(world.x) || !std::isfinite(world.y) || !std::isfinite(world.z)) {
                 nonfiniteShape = true;
                 ++nonfiniteVerts;
