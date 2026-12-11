@@ -335,6 +335,8 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
     std::uint32_t skippedAlpha = 0;
     std::uint32_t skippedTooMany = 0;
     std::uint32_t skippedNoRawData = 0;
+    std::uint32_t skippedSmall = 0;
+    std::uint32_t loggedSmall = 0;
     std::uint32_t halfPrec = 0;
 
     auto* tes = RE::TES::GetSingleton();
@@ -347,6 +349,7 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
         return lightPosition.GetDistance(a_bound.center) <= radius + a_bound.radius;
     };
 
+    const float minOccluder = Manager::g_minOccluderRadius.load();
     tes->ForEachReference([&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
         if (a_ref == nullptr || a_ref->IsDisabled()) {
             return RE::BSContainer::ForEachResult::kContinue;
@@ -358,7 +361,20 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
         }
 
         auto* root = a_ref->Get3D();
-        if (root == nullptr || !touches(root->worldBound)) {
+        if (root == nullptr) {
+            ++skippedOutside;
+            return RE::BSContainer::ForEachResult::kContinue;
+        }
+        if (minOccluder > 0.0f && root->worldBound.radius < minOccluder) {
+            ++skippedSmall;
+            if (Manager::g_debugCounters.load() && loggedSmall < 20) {
+                logger::info("skipped small ref={:08X} radius={:.1f}",
+                    static_cast<std::uint32_t>(a_ref->GetFormID()), root->worldBound.radius);
+                ++loggedSmall;
+            }
+            return RE::BSContainer::ForEachResult::kContinue;
+        }
+        if (!touches(root->worldBound)) {
             ++skippedOutside;
             return RE::BSContainer::ForEachResult::kContinue;
         }
@@ -480,6 +496,7 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
     result.skippedAlpha = skippedAlpha;
     result.skippedTooManyIndices = skippedTooMany;
     result.skippedNoRawData = skippedNoRawData;
+    result.skippedSmall = skippedSmall;
     result.halfPrec = halfPrec;
     result.shapesCount = static_cast<std::uint32_t>(result.shapes.size());
     result.success = true;

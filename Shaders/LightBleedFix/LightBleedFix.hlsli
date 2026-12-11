@@ -17,7 +17,8 @@ namespace LightBleedFix
 	TextureCubeArray<float> CubeDepth : register(t38);
 	StructuredBuffer<OccluderLight> Lights : register(t39);
 
-	static const uint MaxLights = 8;
+	// Must equal CubeDepthMap.h kCubeMaxLights.
+	static const uint MaxLights = 16;
 	static const float Bias = 0.01;        // in dist/radius units
 	static const float MatchDistSq = 0.0625;  // 0.25 game units
 

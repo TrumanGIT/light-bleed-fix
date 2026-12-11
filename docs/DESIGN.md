@@ -5,6 +5,12 @@
 Runtime occlusion for flagged point lights. Each built light owns a cube face set in a
 `TextureCubeArray`; the lighting shader uses those cubes to test whether a pixel is occluded.
 
+## Min occluder radius
+
+`MinOccluderRadius` is a float in world units (INI `[LightBleedFix]`, default 300, clamped 0-1000; 0 disables). Changing it marks every built entry dirty so all cubes rebuild. `CubeDepthMap::Collect` skips a reference before the touches test when its root `worldBound.radius` is below the threshold, using the reference root bound rather than individual shape bounds. Skipped references increment `skippedSmall` in `CollectResult` (logged as `small=N` in the `cube built` line's `skipped(...)` list). With `DebugCounters=1`, up to 20 small skips per collect are logged as `skipped small ref=%08X radius=%.1f`.
+
+Cube storage is 6 faces per light at `CubeSize=256` in R32_FLOAT: about 18.9 MB at 12 lights and 25.2 MB at 16 lights.
+
 ## Occluder table
 
 - 8 entries, 32 bytes each, uploaded as a `StructuredBuffer` at `t39` and bound once per frame

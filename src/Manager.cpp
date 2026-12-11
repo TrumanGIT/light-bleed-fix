@@ -161,6 +161,8 @@ void SaveIni() {
     WriteIniString("MaxLights", buffer);
     std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetCubeSize());
     WriteIniString("CubeSize", buffer);
+    std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_minOccluderRadius.load());
+    WriteIniString("MinOccluderRadius", buffer);
     std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_contrast.load());
         WriteIniString("Contrast", buffer);
         std::snprintf(buffer, sizeof(buffer), "%.1f", Manager::g_softness.load());
@@ -184,8 +186,12 @@ void LoadSettings() {
     GetPrivateProfileStringA("LightBleedFix", "Softness", "4.0", softnessBuf, sizeof(softnessBuf), path.c_str());
     const float softness = std::strtof(softnessBuf, nullptr);
     Manager::g_softness.store(softness < 0.0f ? 0.0f : (softness > 32.0f ? 32.0f : softness));
+    char minOccluderBuf[32]{};
+    GetPrivateProfileStringA("LightBleedFix", "MinOccluderRadius", "300", minOccluderBuf, sizeof(minOccluderBuf), path.c_str());
+    const float minOccluder = std::strtof(minOccluderBuf, nullptr);
+    Manager::g_minOccluderRadius.store(minOccluder < 0.0f ? 0.0f : (minOccluder > 1000.0f ? 1000.0f : minOccluder));
     const auto maxLights = static_cast<std::uint32_t>(
-        GetPrivateProfileIntA("LightBleedFix", "MaxLights", 8, path.c_str()));
+        GetPrivateProfileIntA("LightBleedFix", "MaxLights", 12, path.c_str()));
     const auto cubeSize = static_cast<std::uint32_t>(
         GetPrivateProfileIntA("LightBleedFix", "CubeSize", 256, path.c_str()));
     Manager::g_cubeDepthMap.Configure(maxLights, cubeSize);
@@ -309,6 +315,22 @@ void __stdcall DrawLightBleedPage() {
             WriteIniString("Softness", softnessIni);
         }
 
+    float minOccluderRadius = Manager::g_minOccluderRadius.load();
+    if (ImGuiMCP::SliderFloat("Min occluder radius", &minOccluderRadius, 0.0f, 1000.0f, "%.1f")) {
+        Manager::g_minOccluderRadius.store(minOccluderRadius);
+        char minOccluderIni[32];
+        std::snprintf(minOccluderIni, sizeof(minOccluderIni), "%.1f", minOccluderRadius);
+        WriteIniString("MinOccluderRadius", minOccluderIni);
+    }
+    if (ImGuiMCP::IsItemDeactivatedAfterEdit()) {
+        std::vector<RE::NiLight*> built;
+        Manager::g_registry.ForEach([&](RE::NiLight* light, Manager::Entry& entry) {
+            if (entry.built) built.push_back(light);
+        });
+        for (RE::NiLight* light : built) {
+            Manager::g_registry.MarkDirty(light);
+        }
+    }
     if (Manager::g_selectedLight.load() != nullptr) {
         ImGuiMCP::Text("Faces");
         static bool textureAssumptionLogged = false;
@@ -596,6 +618,7 @@ bool Registry::CompleteCollect(RE::NiLight* a_light, std::uint32_t a_generation,
     job.skippedAlpha = a_result.skippedAlpha;
     job.skippedTooManyIndices = a_result.skippedTooManyIndices;
     job.skippedNoRawData = a_result.skippedNoRawData;
+    job.skippedSmall = a_result.skippedSmall;
     job.halfPrec = a_result.halfPrec;
 
     entry.state = BuildState::Collected;
@@ -1017,12 +1040,12 @@ bool RenderCollected() {
                 g_cubeDepthMap.SetOccluder(outcome.slot, job.entry.position, job.builtRadius);
 
         logger::info("cube built ptr={:x} ref={:08X} slot={} pos=({},{},{}) radius={} shapesCollected={} "
-            "skipped(notTri={} outside={} noRenderer={} skinned={} alpha={} tooManyIndices={} noRawData={}) "
+            "skipped(notTri={} outside={} noRenderer={} skinned={} alpha={} tooManyIndices={} noRawData={} small={}) "
             "halfPrec={} tris={} collectMs={} renderMs={} collectTid={} drawTid={} presentTid={} ms={}",
             reinterpret_cast<std::uintptr_t>(light), job.entry.refFormID, outcome.slot,
             job.entry.position.x, job.entry.position.y, job.entry.position.z, job.builtRadius,
             job.shapesCount, job.skippedNotTri, job.skippedOutside, job.skippedNoRenderer,
-            job.skippedSkinned, job.skippedAlpha, job.skippedTooManyIndices, job.skippedNoRawData,
+            job.skippedSkinned, job.skippedAlpha, job.skippedTooManyIndices, job.skippedNoRawData, job.skippedSmall,
             job.halfPrec, outcome.tris, job.collectMs, outcome.ms, job.collectTid, drawTid, presentTid,
             job.collectMs + outcome.ms);
         return true;

@@ -79,6 +79,7 @@ struct PendingJob {
     std::uint32_t skippedAlpha{};
     std::uint32_t skippedTooManyIndices{};
     std::uint32_t skippedNoRawData{};
+    std::uint32_t skippedSmall{};
     std::uint32_t halfPrec{};
     bool collected{};
 };
@@ -203,6 +204,7 @@ inline std::atomic<bool> g_rebuildRequested{ false };
 inline std::atomic<float> g_contrast{ 1.0f };
 inline std::atomic<float> g_settleSeconds{ 0.3f };
 inline std::atomic<float> g_softness{ 4.0f };
+inline std::atomic<float> g_minOccluderRadius{ 300.0f };
 inline std::atomic<std::uint64_t> g_uIFrames{ 0 };
 inline CubeDepthMap g_cubeDepthMap;
 

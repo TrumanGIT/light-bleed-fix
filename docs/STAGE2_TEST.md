@@ -18,7 +18,7 @@ The agent did not build or run anything. Build and run on Windows as usual.
   Enabled=1
   DebugSceneCrossCheck=1
   CubeSize=256
-  MaxLights=8
+  MaxLights=12
   Contrast=1.0
   ```
 

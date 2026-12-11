@@ -20,7 +20,8 @@ namespace Manager {
 }
 
 constexpr std::uint32_t kCubeFaces = 6;
-constexpr std::uint32_t kCubeMaxLights = 8;
+constexpr std::uint32_t kCubeMaxLights = 16;
+constexpr std::uint32_t kCubeDefaultLights = 12;
 constexpr std::uint32_t kCubeMaxLayers = kCubeMaxLights * kCubeFaces;
 
 class CubeDepthMap {
@@ -41,6 +42,7 @@ public:
         std::uint32_t skippedAlpha = 0;
         std::uint32_t skippedTooManyIndices = 0;
         std::uint32_t skippedNoRawData = 0;
+        std::uint32_t skippedSmall = 0;
         std::uint32_t halfPrec = 0;
         float builtRadius = 0.0f;
         std::int64_t ms = 0;
@@ -107,7 +109,7 @@ private:
                     const std::vector<TempShape>& a_shapes);
     bool RenderPreviews(std::uint32_t a_slot, float a_contrast);
 
-    std::uint32_t maxLights = kCubeMaxLights;
+    std::uint32_t maxLights = kCubeDefaultLights;
     std::uint32_t cubeSize = 256;
     bool initialized = false;
 
