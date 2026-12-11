@@ -202,8 +202,6 @@ namespace Manager {
     void RequestRebuild(RE::NiLight* a_light);
     void InstallPresentHook();
     void NoteMainThread();
-    void WriteIniString(const char* a_key, const char* a_value);
-    void SaveIni();
 
     inline std::atomic<std::int32_t> g_mainThreadId{0};
     inline std::atomic<bool> g_failed{false};

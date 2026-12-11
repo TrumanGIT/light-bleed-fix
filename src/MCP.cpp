@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "MCP.h"
+#include "Ini.h"
 #include "Manager.h"
 #include "SKSEMenuFramework.h"
 
@@ -19,19 +20,19 @@ namespace {
         bool enabled = Manager::g_featureEnabled.load();
         if (ImGuiMCP::Checkbox("Enable Light Bleed Fix", &enabled)) {
             Manager::g_featureEnabled.store(enabled);
-            Manager::WriteIniString("Enabled", enabled ? "1" : "0");
+            Ini::WriteIniString("Enabled", enabled ? "1" : "0");
         }
 
         bool bindEveryDraw = Manager::g_bindEveryDraw.load();
         if (ImGuiMCP::Checkbox("Bind SRVs every draw (BindEveryDraw)", &bindEveryDraw)) {
             Manager::g_bindEveryDraw.store(bindEveryDraw);
-            Manager::WriteIniString("BindEveryDraw", bindEveryDraw ? "1" : "0");
+            Ini::WriteIniString("BindEveryDraw", bindEveryDraw ? "1" : "0");
         }
 
         bool debugCounters = Manager::g_debugCounters.load();
         if (ImGuiMCP::Checkbox("Debug counters (DebugCounters)", &debugCounters)) {
             Manager::g_debugCounters.store(debugCounters);
-            Manager::WriteIniString("DebugCounters", debugCounters ? "1" : "0");
+            Ini::WriteIniString("DebugCounters", debugCounters ? "1" : "0");
         }
         int debugView = Manager::g_debugView.load();
         static const char* debugViewItems[] = {"0 normal",      "1 unmatched=0",  "2 matched=0",
@@ -40,7 +41,7 @@ namespace {
             Manager::g_debugView.store(debugView);
             char debugViewIni[16];
             std::snprintf(debugViewIni, sizeof(debugViewIni), "%d", debugView);
-            Manager::WriteIniString("DebugView", debugViewIni);
+            Ini::WriteIniString("DebugView", debugViewIni);
         }
 
         ImGuiMCP::Separator();
@@ -129,7 +130,7 @@ namespace {
             Manager::g_softness.store(softness);
             char softnessIni[32];
             std::snprintf(softnessIni, sizeof(softnessIni), "%.1f", softness);
-            Manager::WriteIniString("Softness", softnessIni);
+            Ini::WriteIniString("Softness", softnessIni);
         }
 
         float minOccluderRadius = Manager::g_minOccluderRadius.load();
@@ -137,7 +138,7 @@ namespace {
             Manager::g_minOccluderRadius.store(minOccluderRadius);
             char minOccluderIni[32];
             std::snprintf(minOccluderIni, sizeof(minOccluderIni), "%.1f", minOccluderRadius);
-            Manager::WriteIniString("MinOccluderRadius", minOccluderIni);
+            Ini::WriteIniString("MinOccluderRadius", minOccluderIni);
         }
         if (ImGuiMCP::IsItemDeactivatedAfterEdit()) {
             std::vector<RE::NiLight*> built;
@@ -174,7 +175,7 @@ namespace {
 
         ImGuiMCP::Separator();
         if (ImGuiMCP::Button("Save INI")) {
-            Manager::SaveIni();
+            Ini::SaveIni();
             ImGuiMCP::Text("Saved");
         }
 
