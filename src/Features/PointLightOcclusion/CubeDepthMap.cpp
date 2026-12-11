@@ -103,12 +103,12 @@ namespace {
 
     ID3D11Device* GetD3DDevice() {
         auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-        return renderer != nullptr ? reinterpret_cast<ID3D11Device*>(renderer->data.forwarder) : nullptr;
+        return renderer != nullptr ? reinterpret_cast<ID3D11Device*>(renderer->GetRuntimeData().forwarder) : nullptr;
     }
 
     ID3D11DeviceContext* GetD3DContext() {
         auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-        return renderer != nullptr ? reinterpret_cast<ID3D11DeviceContext*>(renderer->data.context)
+        return renderer != nullptr ? reinterpret_cast<ID3D11DeviceContext*>(renderer->GetRuntimeData().context)
                                            : nullptr;
     }
 

@@ -1132,7 +1132,7 @@ namespace Manager {
             logger::error("[LBF] Present hook: renderer unavailable");
             return;
         }
-        auto& runtimeData = renderer->data;
+        auto& runtimeData = renderer->GetRuntimeData();
         auto* swapChain = reinterpret_cast<::IDXGISwapChain*>(runtimeData.renderWindows[0].swapChain);
         if (swapChain == nullptr) {
             logger::error("[LBF] Present hook: swap chain unavailable at kDataLoaded");
