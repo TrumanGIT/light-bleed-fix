@@ -24,6 +24,14 @@ namespace LightBleedFix
 	static const float Bias = 0.01;        // in dist/radius units
 	static const float MatchDistSq = 0.0625;  // 0.25 game units
 
+	uint DebugMode() {
+		[loop] for (uint i = 0; i < MaxLights; i++) {
+			if (Lights[i].Enabled != 0)
+				return (uint)Lights[i].Pad.y;
+		}
+		return 0;
+	}
+
 	static const float2 PcfTaps[8] = {
 		float2(-0.326212, -0.405805), float2(-0.840144, -0.073580),
 		float2(-0.695914,  0.457137), float2(-0.203345,  0.620716),
@@ -37,6 +45,7 @@ namespace LightBleedFix
 		float3 lightWS = lightPos + FrameBuffer::CameraPosAdjust.xyz;
 		uint best = 0xFFFFFFFFu;
 		float bestSq = MatchDistSq;
+		const uint debugMode = DebugMode();
 
 		[loop] for (uint i = 0; i < MaxLights; i++) {
 			OccluderLight o = Lights[i];
@@ -53,12 +62,17 @@ namespace LightBleedFix
 			}
 		}
 		if (best == 0xFFFFFFFFu)
-			return 1.0;
+			return (debugMode == 1) ? 0.0 : 1.0;
 
 		OccluderLight o = Lights[best];
 		float3 toPixel = pixelPos - lightPos;
 		float dist = length(toPixel) / o.Radius;
 		float softness = o.Pad.x;
+
+		if (debugMode == 2)
+			return 0.0;
+		if (debugMode == 3)
+			return (dist <= 1.0) ? 1.0 : 0.0;
 
 		[branch] if (softness <= 0.001) {
 			float stored = CubeDepth.SampleLevel(samp, float4(toPixel, (float)o.Slot), 0);

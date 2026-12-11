@@ -856,7 +856,7 @@ void CubeDepthMap::CreateCubeResources()
 
 void CubeDepthMap::SetOccluder(std::uint32_t a_slot, const RE::NiPoint3& a_worldPos, float a_radius) {
     if (a_slot >= kMaxOccluders) return;
-    occluders[a_slot] = {a_worldPos.x, a_worldPos.y, a_worldPos.z, a_radius, a_slot, 1u, {Manager::g_softness.load(), 0.0f}};
+    occluders[a_slot] = {a_worldPos.x, a_worldPos.y, a_worldPos.z, a_radius, a_slot, 1u, {Manager::g_softness.load(), static_cast<float>(Manager::g_debugView.load())}};
     UploadOccluders();
 }
 
@@ -905,7 +905,7 @@ void CubeDepthMap::RefreshOccluders() {
         // PositionWS is live; Radius/Slot stay from the built entry.
         const RE::NiPoint3 position = a_light->world.translate;
         refreshed[a_entry.cubeSlot] = { position.x, position.y, position.z, a_entry.builtRadius,
-            a_entry.cubeSlot, 1u, {Manager::g_softness.load(), 0.0f} };
+            a_entry.cubeSlot, 1u, {Manager::g_softness.load(), static_cast<float>(Manager::g_debugView.load())} };
     });
 
     std::memcpy(occluders, refreshed.data(), sizeof(occluders));

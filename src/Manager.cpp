@@ -146,6 +146,25 @@ std::atomic<std::uint32_t> g_presentTid{ 0 };
 std::uint64_t g_lastUIFrames = 0;
 int g_uiStalled = 0;
 bool t_inFrameTick = false;
+std::chrono::steady_clock::time_point g_lastStatusLog{ std::chrono::steady_clock::now() };
+
+void TickLightStatus() {
+    if (!Manager::g_debugCounters.load()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - g_lastStatusLog < std::chrono::seconds(1)) return;
+    g_lastStatusLog = now;
+
+    Manager::g_registry.ForEach([](RE::NiLight* light, const Manager::Entry& entry) {
+        if (light == nullptr) return;
+        const auto* overlay = LBF::GetOverlay(light);
+        const auto flags = overlay->flags;
+        logger::info("light status ptr={:x} ref={:08X} slot={} flags={:#010X} bit16={} overlayRadius={:.1f} builtRadius={:.1f} pos=({:.1f},{:.1f},{:.1f})",
+            reinterpret_cast<std::uintptr_t>(light), entry.refFormID, entry.cubeSlot,
+            flags, (flags & (1u << 16)) ? 1 : 0, overlay->radius,
+            entry.built ? entry.builtRadius : 0.0f,
+            light->world.translate.x, light->world.translate.y, light->world.translate.z);
+    });
+}
 
 void WriteIniString(const char* a_key, const char* a_value) {
     WritePrivateProfileStringA("LightBleedFix", a_key, a_value, IniPath().c_str());
@@ -156,6 +175,9 @@ void SaveIni() {
     WriteIniString("DebugSceneCrossCheck", DebugSceneCrossCheckEnabled() ? "1" : "0");
     WriteIniString("BindEveryDraw", Manager::g_bindEveryDraw.load() ? "1" : "0");
     WriteIniString("DebugCounters", Manager::g_debugCounters.load() ? "1" : "0");
+    char debugViewBuffer[16];
+    std::snprintf(debugViewBuffer, sizeof(debugViewBuffer), "%d", Manager::g_debugView.load());
+    WriteIniString("DebugView", debugViewBuffer);
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%u", Manager::g_cubeDepthMap.GetMaxLights());
     WriteIniString("MaxLights", buffer);
@@ -177,6 +199,8 @@ void LoadSettings() {
     Manager::g_featureEnabled.store(GetPrivateProfileIntA("LightBleedFix", "Enabled", 1, path.c_str()) != 0);
     Manager::g_bindEveryDraw.store(GetPrivateProfileIntA("LightBleedFix", "BindEveryDraw", 0, path.c_str()) != 0);
     Manager::g_debugCounters.store(GetPrivateProfileIntA("LightBleedFix", "DebugCounters", 0, path.c_str()) != 0);
+    const auto debugView = GetPrivateProfileIntA("LightBleedFix", "DebugView", 0, path.c_str());
+    Manager::g_debugView.store(debugView < 0 ? 0 : (debugView > 3 ? 3 : debugView));
     char contrastDefault[32];
     std::snprintf(contrastDefault, sizeof(contrastDefault), "%.1f", 1.0f);
     char contrastBuffer[32];
@@ -199,10 +223,10 @@ void LoadSettings() {
     GetPrivateProfileStringA("General", "fSettleSeconds", "0.3", settleBuf, sizeof(settleBuf), path.c_str());
     const float settle = std::strtof(settleBuf, nullptr);
         Manager::g_settleSeconds.store(settle < 0.1f ? 0.1f : (settle > 2.0f ? 2.0f : settle));
-        logger::info("[LBF] settings enabled={} contrast={:.2f} maxLights={} cubeSize={} settleSeconds={:.2f}",
+        logger::info("[LBF] settings enabled={} contrast={:.2f} maxLights={} cubeSize={} settleSeconds={:.2f} debugView={}",
             Manager::g_featureEnabled.load(), Manager::g_contrast.load(),
             Manager::g_cubeDepthMap.GetMaxLights(), Manager::g_cubeDepthMap.GetCubeSize(),
-            Manager::g_settleSeconds.load());
+            Manager::g_settleSeconds.load(), Manager::g_debugView.load());
 }
 
 void __stdcall DrawLightBleedPage() {
@@ -227,6 +251,14 @@ void __stdcall DrawLightBleedPage() {
     if (ImGuiMCP::Checkbox("Debug counters (DebugCounters)", &debugCounters)) {
         Manager::g_debugCounters.store(debugCounters);
         WriteIniString("DebugCounters", debugCounters ? "1" : "0");
+    }
+    int debugView = Manager::g_debugView.load();
+    static const char* debugViewItems[] = { "0 normal", "1 unmatched=0", "2 matched=0", "3 radius test" };
+    if (ImGuiMCP::Combo("Debug view (DebugView)", &debugView, debugViewItems, 4)) {
+        Manager::g_debugView.store(debugView);
+        char debugViewIni[16];
+        std::snprintf(debugViewIni, sizeof(debugViewIni), "%d", debugView);
+        WriteIniString("DebugView", debugViewIni);
     }
 
     ImGuiMCP::Separator();
@@ -372,6 +404,7 @@ HRESULT __stdcall PresentHook(::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a
 
     Manager::g_cubeDepthMap.AdvanceFrame();
     Manager::g_cubeDepthMap.TickCounters(Manager::g_debugCounters.load());
+    TickLightStatus();
 
     try {
         Manager::FrameTick();
@@ -988,6 +1021,18 @@ void RunCollect(PendingJob a_job) {
     }
 }
 
+std::size_t CountEnclosing(const RE::NiPoint3& a_position, RE::NiLight* a_exclude) {
+    std::size_t count = 0;
+    g_registry.ForEach([&](RE::NiLight* light, const Manager::Entry& entry) {
+        if (light == a_exclude || !entry.built || entry.builtRadius <= 0.0f) return;
+        const auto dx = entry.position.x - a_position.x;
+        const auto dy = entry.position.y - a_position.y;
+        const auto dz = entry.position.z - a_position.z;
+        if ((dx * dx + dy * dy + dz * dz) <= entry.builtRadius * entry.builtRadius) ++count;
+    });
+    return count;
+}
+
 bool RenderCollected() {
     std::vector<std::pair<RE::NiLight*, std::uint32_t>> candidates;
     g_registry.ForEach([&](RE::NiLight* a_light, const Entry& a_entry) {
@@ -1037,17 +1082,19 @@ bool RenderCollected() {
             continue;
         }
 
+                const auto enclosing = CountEnclosing(job.entry.position, light);
+
                 g_cubeDepthMap.SetOccluder(outcome.slot, job.entry.position, job.builtRadius);
 
         logger::info("cube built ptr={:x} ref={:08X} slot={} pos=({},{},{}) radius={} shapesCollected={} "
             "skipped(notTri={} outside={} noRenderer={} skinned={} alpha={} tooManyIndices={} noRawData={} small={}) "
-            "halfPrec={} tris={} collectMs={} renderMs={} collectTid={} drawTid={} presentTid={} ms={}",
+            "halfPrec={} tris={} collectMs={} renderMs={} collectTid={} drawTid={} presentTid={} ms={} enclosing={}",
             reinterpret_cast<std::uintptr_t>(light), job.entry.refFormID, outcome.slot,
             job.entry.position.x, job.entry.position.y, job.entry.position.z, job.builtRadius,
             job.shapesCount, job.skippedNotTri, job.skippedOutside, job.skippedNoRenderer,
             job.skippedSkinned, job.skippedAlpha, job.skippedTooManyIndices, job.skippedNoRawData, job.skippedSmall,
             job.halfPrec, outcome.tris, job.collectMs, outcome.ms, job.collectTid, drawTid, presentTid,
-            job.collectMs + outcome.ms);
+            job.collectMs + outcome.ms, enclosing);
         return true;
     }
     return false;

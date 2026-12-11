@@ -50,7 +50,11 @@ new address mapping or relocation ID was introduced.
 
 `DebugCounters` logs SetupGeometry calls, binds, frame ids, bind dirty state, and occluder
 table refreshes once per second. Softness 0 uses the single-tap path; with Softness > 0
-each lit pixel on a flagged light costs 8 cube samples.
+each lit pixel on a flagged light costs 8 cube samples. `DebugView` (0 normal, 1
+unmatched=0, 2 matched=0, 3 radius test) is written to `Pad.y` of every occluder and read
+by `GetVisibility`; with `DebugCounters=1` it also logs a per-light status line once per
+second (ptr, ref, slot, flags, bit 16, overlay/built radius, position), and the `cube built`
+line includes `enclosing=N` (other built lights whose radius contains the light).
 
 ## Lifecycle
 
