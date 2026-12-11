@@ -132,22 +132,6 @@ namespace Hooks {
         return func(a_this, a_entry, a_lockOwner, a_lockIndex, a_flags);
     }
 
-    void ShadowSceneNode_RemoveLightRaw::thunk(RE::ShadowSceneNode* a_this, RE::NiLight* a_light) {
-        const bool wasRegistered = a_light != nullptr && Manager::g_registry.Erase(a_light);
-        logger::info("RemoveLight raw ptr={:x} registered={} thread={} registrySize={}",
-                     reinterpret_cast<std::uintptr_t>(a_light), wasRegistered ? "true" : "false", GetCurrentThreadId(),
-                     Manager::g_registry.Size());
-        if (wasRegistered) {
-            Manager::g_renderQueue.Push(Manager::EventKind::Release, a_light);
-        }
-        func(a_this, a_light);
-    }
-
-    bool ShadowSceneNode_RemoveLightRaw::Install() {
-        return InstallDetour<ShadowSceneNode_RemoveLightRaw>(RELOCATION_ID(99697, 106331),
-                                                             "ShadowSceneNode::RemoveLight(NiLight*)");
-    }
-
     RE::BSLight* ShadowSceneNode_AddLight::thunk(RE::ShadowSceneNode* a_this, RE::NiLight* a_light,
                                                  const RE::ShadowSceneNode::LIGHT_CREATE_PARAMS& a_params) {
         RE::BSLight* result = func(a_this, a_light, a_params);
@@ -170,7 +154,12 @@ namespace Hooks {
                 }
                 if (!Manager::g_registry.Contains(a_light)) {
                     Manager::Entry entry{};
-                    entry.refFormID = Manager::ResolveLightRef(a_light);
+                    const auto ref = Manager::ResolveLightRef(a_light);
+                    entry.refFormID = ref;
+                    if (ref != 0) {
+                        logger::info("Runtime entry ref resolved ptr={:x} ref={:08X}",
+                                     reinterpret_cast<std::uintptr_t>(a_light), ref);
+                    }
                     entry.lighFormID = overlay->lighFormId;
                     entry.position = a_light->world.translate;
                     entry.radius = overlay->radius;
@@ -398,7 +387,6 @@ namespace Hooks {
         // Hooks are installed at kPostPostLoad, before other threads can run the target (Hooks.h requires this).
         bool ok = true;
         ok &= ShadowSceneNode_RemoveLight::Install();
-        ok &= ShadowSceneNode_RemoveLightRaw::Install();
         ok &= ShadowSceneNode_AddLight::Install();
         ok &= CreatePointLight::Install();
         ok &= TESObjectREFR_Enable::Install();

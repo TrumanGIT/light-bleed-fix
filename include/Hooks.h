@@ -34,12 +34,6 @@ namespace Hooks {
         static inline REL::Relocation<decltype(thunk)> func;
     };
 
-    struct ShadowSceneNode_RemoveLightRaw {
-        static void thunk(RE::ShadowSceneNode* a_this, RE::NiLight* a_light);
-        static bool Install();
-        static inline REL::Relocation<decltype(thunk)> func;
-    };
-
     struct ShadowSceneNode_AddLight {
         static RE::BSLight* thunk(RE::ShadowSceneNode* a_this, RE::NiLight* a_light,
                                   const RE::ShadowSceneNode::LIGHT_CREATE_PARAMS& a_params);

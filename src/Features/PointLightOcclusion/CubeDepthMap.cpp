@@ -1162,6 +1162,7 @@ bool CubeDepthMap::EnsureReadbackTexture() {
     desc.Format = DXGI_FORMAT_R32_FLOAT;
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(device->CreateTexture2D(&desc, nullptr, readbackTexture.put()))) {
         logger::error("[LBF] cube: readback texture creation failed");
         return false;
@@ -1170,6 +1171,7 @@ bool CubeDepthMap::EnsureReadbackTexture() {
 }
 
 void CubeDepthMap::ReadBackFaceCenters(std::uint32_t a_slot, RE::NiLight* a_light) {
+    if (!Manager::g_debugCounters.load()) return;
     if (!EnsureReadbackTexture()) return;
     ID3D11DeviceContext* context = GetD3DContext();
     if (context == nullptr) return;
@@ -1182,8 +1184,9 @@ void CubeDepthMap::ReadBackFaceCenters(std::uint32_t a_slot, RE::NiLight* a_ligh
             logger::error("[LBF] cube: readback map failed slot={} face={}", a_slot, face);
             continue;
         }
-        const float* center =
-            static_cast<const float*>(mapped.pData) + (cubeSize / 2) * mapped.RowPitch + (cubeSize / 2);
+        const std::uint8_t* row = static_cast<const std::uint8_t*>(mapped.pData) +
+                                      (cubeSize / 2) * mapped.RowPitch;
+        const float* center = reinterpret_cast<const float*>(row + (cubeSize / 2) * sizeof(float));
         logger::info("cube face readback ptr={:x} slot={} face={} value={:.6f}",
                      reinterpret_cast<std::uintptr_t>(a_light), a_slot, kFaces[face].Name, *center);
         context->Unmap(readbackTexture.get(), face);
