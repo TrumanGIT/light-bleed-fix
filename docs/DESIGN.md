@@ -13,7 +13,7 @@ Cube storage is 6 faces per light at `CubeSize=256` in R32_FLOAT: about 18.9 MB 
 
 ## Occluder table
 
-- 8 entries, 32 bytes each, uploaded as a `StructuredBuffer` at `t39` and bound once per frame
+- 8 entries, 32 bytes each, uploaded as a `StructuredBuffer` at `t33` and bound once per frame
   by `CubeDepthMap`.
 - Entry layout: `PositionWS` (world light position), `Radius` (cube build radius), `Slot`
   (cube index), `Enabled` (0 = unused), and padding.
@@ -27,6 +27,12 @@ Cube storage is 6 faces per light at `CubeSize=256` in R32_FLOAT: about 18.9 MB 
 - The refresh is render-thread work and does not write NiLight memory. The only bit-16 writer
   is `CreatePointLight`, which sets/clears bit 16 in the runtime light overlay;
   `IsRuntimeFlagged` also requires the `LBFX` marker and is unchanged.
+
+## Shader slots
+
+`CubeDepthMap::BindLightingResources` binds the cube array and occluder buffer at
+`t32`/`t33` via `kLbfFirstSlot` (32). Those slots are free in Community Shaders
+1.8.4 and Open Shaders, and the HLSL declarations must match the constant.
 
 ## Shader
 

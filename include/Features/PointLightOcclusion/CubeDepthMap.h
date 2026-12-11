@@ -23,6 +23,9 @@ constexpr std::uint32_t kCubeFaces = 6;
 constexpr std::uint32_t kCubeMaxLights = 16;
 constexpr std::uint32_t kCubeDefaultLights = 12;
 constexpr std::uint32_t kCubeMaxLayers = kCubeMaxLights * kCubeFaces;
+// First shader resource slot used by the light bleed fix; must match the
+// HLSL declarations (t32/t33).
+constexpr std::uint32_t kLbfFirstSlot = 32;
 
 class CubeDepthMap {
 public:

@@ -14,8 +14,10 @@ namespace LightBleedFix
 		float2 Pad;
 	};
 
-	TextureCubeArray<float> CubeDepth : register(t38);
-	StructuredBuffer<OccluderLight> Lights : register(t39);
+	// t32/t33 are free in Community Shaders 1.8.4 and Open Shaders; they must
+	// match CubeDepthMap.h kLbfFirstSlot (32).
+	TextureCubeArray<float> CubeDepth : register(t32);
+	StructuredBuffer<OccluderLight> Lights : register(t33);
 
 	// Must equal CubeDepthMap.h kCubeMaxLights.
 	static const uint MaxLights = 16;

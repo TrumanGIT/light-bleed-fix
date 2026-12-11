@@ -1,7 +1,7 @@
 # Stage 2 test plan — cube build on the Present tick
 
 Scope: Stage 2 builds the occlusion cube for flagged lights on the render thread and shows a
-preview page. The per-light shader gate and t38/t39 per-frame binds are implemented separately;
+preview page. The per-light shader gate and t32/t33 per-frame binds are implemented separately;
 this stage still does not rebuild on Enable/Disable, nearest-8 selection, or alpha-tested
 (lattice) shapes. The cube is the occlusion source used by `LightBleedFix::GetVisibility`.
 

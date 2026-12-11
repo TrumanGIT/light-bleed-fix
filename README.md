@@ -49,7 +49,11 @@ Before building, update these if you change the plugin identity:
 
 ## Options
 
-- `BindEveryDraw=1` binds t38/t39 on every SetupGeometry instead of once per frame (default 0).
+- `BindEveryDraw=1` binds t32/t33 on every SetupGeometry instead of once per frame (default 0).
 - `DebugCounters=1` logs SetupGeometry/bind counts once per second (default 0).
+
+`kLbfFirstSlot` (32) is the first shader resource slot used by the fix; the cube
+array and occluder buffer bind at `t32`/`t33`. Those slots are free in Community
+Shaders 1.8.4 and Open Shaders, and the HLSL must match the constant.
 
 Built on the QTR SKSE template.

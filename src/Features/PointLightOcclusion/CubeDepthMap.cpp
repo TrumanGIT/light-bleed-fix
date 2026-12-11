@@ -931,7 +931,7 @@ void CubeDepthMap::BindLightingResources() {
     if (context == nullptr) return;
 
     ID3D11ShaderResourceView* views[2] = { cubeSRV.get(), occluderSRV.get() };
-    context->PSSetShaderResources(38, 2, views);
+    context->PSSetShaderResources(kLbfFirstSlot, 2, views);
     boundFrameId = frameId;
     bindDirty = false;
     ++actualBinds;
