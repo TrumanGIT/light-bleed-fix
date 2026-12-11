@@ -152,7 +152,7 @@ RE::BSLight* ShadowSceneNode_AddLight::thunk(RE::ShadowSceneNode* a_this, RE::Ni
             }
             if (!Manager::g_registry.Contains(a_light)) {
                 Manager::Entry entry{};
-                entry.refFormID = overlay->lighFormId;
+                entry.refFormID = a_light->GetUserData() ? a_light->GetUserData()->GetFormID() : 0;
                 entry.position = a_light->world.translate;
                 entry.radius = overlay->radius;
                 entry.cellID = Manager::g_registry.CellID(a_light);

@@ -308,7 +308,7 @@ void __stdcall DrawLightBleedPage() {
         }
 
         float softness = Manager::g_softness.load();
-        if (ImGuiMCP::SliderFloat("Shadow softness (units)", &softness, 0.0f, 24.0f, "%.1f")) {
+        if (ImGuiMCP::SliderFloat("Edge softener", &softness, 0.0f, 24.0f, "%.1f")) {
             Manager::g_softness.store(softness);
             char softnessIni[32];
             std::snprintf(softnessIni, sizeof(softnessIni), "%.1f", softness);
@@ -1067,6 +1067,20 @@ void OnGameFrame(float a_delta) {
         g_lastCrossCheck = NowMs();
         CrossCheckScene();
     }
+
+    g_registry.ForEach([](RE::NiLight* light, Manager::Entry& entry) {
+        const auto previousRef = entry.refFormID;
+        entry.position = light->world.translate;
+        if (auto* userData = light->GetUserData()) {
+            entry.refFormID = userData->GetFormID();
+            if (previousRef == 0 && entry.refFormID != 0) {
+                logger::info("Runtime entry ref resolved ptr={:x} ref={:08X} position=({:.1f},{:.1f},{:.1f})",
+                    reinterpret_cast<std::uintptr_t>(light),
+                    entry.refFormID,
+                    entry.position.x, entry.position.y, entry.position.z);
+            }
+        }
+    });
 
     struct Candidate {
         RE::NiLight* light{};
