@@ -432,14 +432,33 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
             continue;
         }
 
-        const bool fullPrec = (vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_FULLPREC) != 0;
         const std::uint64_t rawDesc = *reinterpret_cast<const std::uint64_t*>(&vertexDesc);
         const std::uint32_t stride = static_cast<std::uint32_t>(rawDesc & 0xF) * 4u;
-        if (stride < (fullPrec ? 12u : 6u)) {
+        const std::uint32_t positionOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
+        std::uint32_t positionSize = stride;
+        const std::pair<RE::BSGraphics::Vertex::Flags, RE::BSGraphics::Vertex::Attribute> following[] = {
+            {RE::BSGraphics::Vertex::VF_UV, RE::BSGraphics::Vertex::VA_TEXCOORD0},
+            {RE::BSGraphics::Vertex::VF_UV_2, RE::BSGraphics::Vertex::VA_TEXCOORD1},
+            {RE::BSGraphics::Vertex::VF_NORMAL, RE::BSGraphics::Vertex::VA_NORMAL},
+            {RE::BSGraphics::Vertex::VF_TANGENT, RE::BSGraphics::Vertex::VA_BINORMAL},
+            {RE::BSGraphics::Vertex::VF_COLORS, RE::BSGraphics::Vertex::VA_COLOR},
+            {RE::BSGraphics::Vertex::VF_SKINNED, RE::BSGraphics::Vertex::VA_SKINNING},
+            {RE::BSGraphics::Vertex::VF_EYEDATA, RE::BSGraphics::Vertex::VA_EYEDATA},
+        };
+        for (const auto& [flag, attribute] : following) {
+            if ((vertexDesc.GetFlags() & flag) != 0) {
+                const std::uint32_t offset = vertexDesc.GetAttributeOffset(attribute);
+                if (offset > positionOffset) {
+                    positionSize = std::min(positionSize, offset - positionOffset);
+                }
+            }
+        }
+        const bool flagFullPrec = (vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_FULLPREC) != 0;
+        const bool fullPrec = flagFullPrec || positionSize >= 12;
+        if (stride < (fullPrec ? 12u : 6u) || positionSize < 6) {
             ++skippedNoRawData;
             continue;
         }
-        const std::uint32_t positionOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
         const auto triData = tri->GetTrishapeRuntimeData();
         if (rendererData->rawVertexData == nullptr || rendererData->rawIndexData == nullptr) {
             ++skippedNoRawData;
@@ -467,6 +486,7 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
         float minDistance = std::numeric_limits<float>::infinity();
         bool nonfiniteShape = false;
         std::uint32_t nonfiniteVerts = 0;
+        RE::NiPoint3 dec0{};
 
         for (std::uint32_t vertex = 0; vertex < triData.vertexCount; ++vertex) {
             const std::uint8_t* vertexData = positionBase + vertex * stride;
@@ -479,6 +499,9 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
                 local = RE::NiPoint3(DirectX::PackedVector::XMConvertHalfToFloat(h[0]),
                                      DirectX::PackedVector::XMConvertHalfToFloat(h[1]),
                                      DirectX::PackedVector::XMConvertHalfToFloat(h[2]));
+            }
+            if (vertex == 0) {
+                dec0 = local;
             }
             const RE::NiPoint3 world = tri->world * local;
             if (!std::isfinite(world.x) || !std::isfinite(world.y) || !std::isfinite(world.z)) {
@@ -533,9 +556,9 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
         }
 
         if (Manager::g_debugCounters.load() && loggedDecode < 5) {
-            logger::info("decode desc={:#018x} stride={} getSize={} fullPrec={} verts={} tris={} nonfiniteVerts={}",
-                         rawDesc, stride, vertexDesc.GetSize(), fullPrec, triData.vertexCount, triData.triangleCount,
-                         nonfiniteVerts);
+            logger::info("decode desc={:#018x} stride={} getSize={} fullPrec={} positionSize={} flagFullPrec={} verts={} tris={} nonfiniteVerts={} dec0=({:.2f},{:.2f},{:.2f})",
+                         rawDesc, stride, vertexDesc.GetSize(), fullPrec, positionSize, flagFullPrec,
+                         triData.vertexCount, triData.triangleCount, nonfiniteVerts, dec0.x, dec0.y, dec0.z);
             ++loggedDecode;
         }
         const std::uint32_t indexCount = triData.triangleCount * 3;
