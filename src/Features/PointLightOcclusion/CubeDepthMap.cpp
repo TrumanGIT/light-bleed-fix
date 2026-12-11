@@ -325,6 +325,7 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
     std::uint32_t skippedSmall = 0;
     std::uint32_t loggedSmall = 0;
     std::uint32_t halfPrec = 0;
+    std::uint32_t loggedDecode = 0;
 
     auto* tes = RE::TES::GetSingleton();
     if (tes == nullptr) {
@@ -431,7 +432,13 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
             continue;
         }
 
-        const std::uint32_t stride = vertexDesc.GetSize();
+        const bool fullPrec = (vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_FULLPREC) != 0;
+        const std::uint64_t rawDesc = *reinterpret_cast<const std::uint64_t*>(&vertexDesc);
+        const std::uint32_t stride = static_cast<std::uint32_t>(rawDesc & 0xF) * 4u;
+        if (stride < (fullPrec ? 12u : 6u)) {
+            ++skippedNoRawData;
+            continue;
+        }
         const std::uint32_t positionOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
         const auto triData = tri->GetTrishapeRuntimeData();
         if (rendererData->rawVertexData == nullptr || rendererData->rawIndexData == nullptr) {
@@ -443,7 +450,6 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
             continue;
         }
 
-        const bool fullPrec = (vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_FULLPREC) != 0;
         if (!fullPrec) {
             ++halfPrec;
         }
@@ -460,6 +466,7 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
         float maxZ = maxX;
         float minDistance = std::numeric_limits<float>::infinity();
         bool nonfiniteShape = false;
+        std::uint32_t nonfiniteVerts = 0;
 
         for (std::uint32_t vertex = 0; vertex < triData.vertexCount; ++vertex) {
             const std::uint8_t* vertexData = positionBase + vertex * stride;
@@ -476,6 +483,8 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
             const RE::NiPoint3 world = tri->world * local;
             if (!std::isfinite(world.x) || !std::isfinite(world.y) || !std::isfinite(world.z)) {
                 nonfiniteShape = true;
+                ++nonfiniteVerts;
+                world = lightPosition;
             } else {
                 minX = std::min(minX, world.x);
                 minY = std::min(minY, world.y);
@@ -523,6 +532,12 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
             }
         }
 
+        if (Manager::g_debugCounters.load() && loggedDecode < 5) {
+            logger::info("decode desc={:#018x} stride={} getSize={} fullPrec={} verts={} tris={} nonfiniteVerts={}",
+                         rawDesc, stride, vertexDesc.GetSize(), fullPrec, triData.vertexCount, triData.triangleCount,
+                         nonfiniteVerts);
+            ++loggedDecode;
+        }
         const std::uint32_t indexCount = triData.triangleCount * 3;
         const auto* indices = static_cast<const std::uint16_t*>(rendererData->rawIndexData);
         std::vector<std::uint16_t> indexCopy(indices, indices + indexCount);
