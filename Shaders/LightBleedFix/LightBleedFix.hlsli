@@ -68,14 +68,19 @@ namespace LightBleedFix
 		float3 toPixel = pixelPos - lightPos;
 		float dist = length(toPixel) / o.Radius;
 		float softness = o.Pad.x;
+		float stored = 0.0f;
 
+		if (debugMode == 4 || debugMode == 5 || softness <= 0.001) {
+			stored = CubeDepth.SampleLevel(samp, float4(toPixel, (float)o.Slot), 0);
+			if (debugMode == 4) return saturate(stored);
+			if (debugMode == 5) return saturate(dist);
+		}
 		if (debugMode == 2)
 			return 0.0;
 		if (debugMode == 3)
 			return (dist <= 1.0) ? 1.0 : 0.0;
 
-		[branch] if (softness <= 0.001) {
-			float stored = CubeDepth.SampleLevel(samp, float4(toPixel, (float)o.Slot), 0);
+		if (softness <= 0.001) {
 			return (dist - Bias <= stored) ? 1.0 : 0.0;
 		}
 

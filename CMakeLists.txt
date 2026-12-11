@@ -88,7 +88,7 @@ target_include_directories(
 
 target_link_libraries(${PROJECT_NAME} PRIVATE ${DETOURS_LIBRARY} Microsoft::DirectXTK d3dcompiler)
 
-target_compile_definitions(${PROJECT_NAME} PRIVATE IS_HOST_PLUGIN)
+target_compile_definitions(${PROJECT_NAME} PRIVATE IS_HOST_PLUGIN NOMINMAX)
 
 execute_process(
     COMMAND git rev-parse --short HEAD

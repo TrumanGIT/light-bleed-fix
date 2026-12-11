@@ -34,10 +34,22 @@ public:
         std::vector<std::uint16_t> indices;
     };
 
+    struct ShapeDebug {
+        float nearestDistance{};
+        std::uint32_t vertices{};
+        bool degenerate{};
+        bool misplaced{};
+        bool nonfinite{};
+    };
+
     struct CollectResult {
         bool success = false;
         std::vector<CollectedGeometry> shapes;
         std::uint32_t shapesCount = 0;
+        std::uint32_t degenerate = 0;
+        std::uint32_t misplaced = 0;
+        std::uint32_t nonfinite = 0;
+        std::vector<ShapeDebug> nearest;
         std::uint32_t skippedNotTri = 0;
         std::uint32_t skippedOutside = 0;
         std::uint32_t skippedNoRenderer = 0;
@@ -71,6 +83,7 @@ public:
     CollectResult Collect(RE::NiLight* a_light, const Manager::Entry& a_entry);
     RenderOutcome Render(RE::NiLight* a_light, const Manager::Entry& a_entry,
                          const std::vector<CollectedGeometry>& a_shapes, std::uint32_t a_slot);
+    void ReadBackFaceCenters(std::uint32_t a_slot, RE::NiLight* a_light);
     void UpdatePreviews(bool a_uiOpen, RE::NiLight* a_selected, float a_contrast);
     void ReleasePreviews();
     void ReleaseSlot(RE::NiLight* a_light);
@@ -110,6 +123,7 @@ private:
 
     bool RenderCube(std::uint32_t a_slot, const RE::NiPoint3& a_lightPosition, float a_radius,
                     const std::vector<TempShape>& a_shapes);
+    bool EnsureReadbackTexture();
     bool RenderPreviews(std::uint32_t a_slot, float a_contrast);
 
     std::uint32_t maxLights = kCubeDefaultLights;
@@ -141,6 +155,7 @@ private:
     std::array<winrt::com_ptr<ID3D11Texture2D>, kCubeFaces> previewTextures;
     std::array<winrt::com_ptr<ID3D11RenderTargetView>, kCubeFaces> previewRTVs;
     std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kCubeFaces> previewSRVs;
+    winrt::com_ptr<ID3D11Texture2D> readbackTexture;
     std::array<winrt::com_ptr<ID3D11Texture2D>, kCubeFaces> pendingTextures{};
     std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kCubeFaces> pendingSRVs{};
     std::uint32_t pendingFrames = 0;
@@ -154,12 +169,12 @@ private:
     std::mutex slotMutex;
 
     // ponytail: render-thread-only; make atomic if a worker ever touches these.
-    std::uint64_t frameId{ 0 };
-    std::uint64_t boundFrameId{ 0 };
-    std::uint64_t lastRefreshFrameId{ ~0ULL };
-    bool bindDirty{ true };
-    std::uint64_t setupGeometryCalls{ 0 };
-    std::uint64_t actualBinds{ 0 };
-    std::uint64_t occluderRefreshes{ 0 };
-    std::chrono::steady_clock::time_point lastCounterLog{ std::chrono::steady_clock::now() };
+    std::uint64_t frameId{0};
+    std::uint64_t boundFrameId{0};
+    std::uint64_t lastRefreshFrameId{~0ULL};
+    bool bindDirty{true};
+    std::uint64_t setupGeometryCalls{0};
+    std::uint64_t actualBinds{0};
+    std::uint64_t occluderRefreshes{0};
+    std::chrono::steady_clock::time_point lastCounterLog{std::chrono::steady_clock::now()};
 };
