@@ -18,8 +18,9 @@
 #include <vector>
 
 #include "Events.h"
-#include "Ini.h"
 #include "Hooks.h"
+#include "Ini.h"
+#include "MCP.h"
 #include "Overlay.h"
 #include "RE/B/BSShaderManager.h"
 #include "RE/P/PlayerCharacter.h"
@@ -27,7 +28,6 @@
 #include "RE/S/ShadowSceneNode.h"
 #include "RE/T/TESObjectCELL.h"
 #include "SKSE/API.h"
-#include "MCP.h"
 #include "clibqtrutils/hooks.h"
 
 namespace Manager {
@@ -112,6 +112,81 @@ namespace Manager {
 
     }  // namespace
 
+    bool Manager::InitSwing(Entry& a_entry) {
+        a_entry.knownAmplitude = 0.0f;
+        if (a_entry.lighFormID != 0) {
+            if (auto* ligh = RE::TESObjectLIGH::LookupByID<RE::TESObjectLIGH>(a_entry.lighFormID)) {
+                a_entry.knownAmplitude = ligh->data.flickerMovementAmplitude;
+            }
+        }
+
+        if (a_entry.knownAmplitude > 0.0f) {
+            a_entry.swingSource = SwingSource::Ligh;
+            a_entry.swingLimit = std::max(16.0f, 2.0f * a_entry.knownAmplitude);
+            a_entry.smoothedCenter = a_entry.position;
+            a_entry.centerUpdateTime = NowSeconds();
+            a_entry.measurementArmed = false;
+            a_entry.measurementActive = false;
+            a_entry.measurementStarted = false;
+            a_entry.maxSwingDistance = 0.0f;
+            a_entry.windowCount = 0;
+
+            if (a_entry.knownAmplitude > 48.0f) {
+                logger::info("swing source=ligh({:.1f}) > 48, skipping light ref={:08X} ligh={:08X}",
+                             a_entry.knownAmplitude, a_entry.refFormID, a_entry.lighFormID);
+                return false;
+            }
+
+            logger::info("swing source=ligh({:.1f})", a_entry.knownAmplitude);
+            return true;
+        }
+
+        a_entry.swingSource = SwingSource::None;
+        a_entry.swingLimit = 16.0f;
+        a_entry.measurementArmed = true;
+        a_entry.measurementActive = false;
+        a_entry.measurementStarted = false;
+        a_entry.maxSwingDistance = 0.0f;
+        a_entry.windowCount = 0;
+        a_entry.windowSum = a_entry.position;
+        a_entry.smoothedCenter = a_entry.position;
+        a_entry.centerUpdateTime = NowSeconds();
+        return true;
+    }
+
+    void Manager::OnRefDisabled(RE::TESObjectREFR* a_ref) {
+        if (!a_ref) return;
+        const auto refID = a_ref->GetFormID();
+        g_registry.ForEach([refID](RE::NiLight*, Entry& e) {
+            if (e.refFormID == refID) e.wasDisabled = true;
+        });
+    }
+
+    void Manager::OnRefEnabled(RE::TESObjectREFR* a_ref) {
+        if (!a_ref) return;
+        const auto refID = a_ref->GetFormID();
+        g_registry.ForEach([refID](RE::NiLight*, Entry& e) {
+            if (e.refFormID != refID || !e.wasDisabled) return;
+            e.wasDisabled = false;
+
+            if (e.swingSource == SwingSource::Ligh) {
+                e.smoothedCenter = e.position;
+                e.centerUpdateTime = NowSeconds();
+                return;
+            }
+
+            e.measurementArmed = true;
+            e.measurementActive = false;
+            e.measurementStarted = false;
+            e.maxSwingDistance = 0.0f;
+            e.windowCount = 0;
+            e.windowSum = e.position;
+            e.smoothedCenter = e.position;
+            e.centerUpdateTime = NowSeconds();
+            e.driftDirty = false;
+            e.lastDirtyTime = 0.0f;
+        });
+    }
 
     std::unordered_set<RE::NiLight*> GetActiveLights() {
         std::unordered_set<RE::NiLight*> active;
@@ -180,7 +255,6 @@ namespace Manager {
                     light->world.translate.x, light->world.translate.y, light->world.translate.z);
             });
         }
-
 
         HRESULT __stdcall PresentHook(::IDXGISwapChain* a_swapChain, UINT a_sync, UINT a_flags) {
             const auto tid = GetCurrentThreadId();
@@ -322,7 +396,8 @@ namespace Manager {
         return true;
     }
 
-    bool Registry::RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, PendingJob& a_job) {
+    bool Registry::RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, const RE::NiPoint3& a_position,
+                                  PendingJob& a_job) {
         if (a_light == nullptr) {
             return false;
         }
@@ -350,12 +425,14 @@ namespace Manager {
 
         PendingJob job;
         job.entry = entry;
+        job.entry.position = a_position;
         job.entry.state = BuildState::Settling;
         job.entry.stateSince = NowMs();
         job.collected = false;
         job.keep = RE::NiPointer<RE::NiLight>(a_light);
         pending[a_light][a_generation] = job;
         a_job = pending[a_light][a_generation];
+        a_job.entry.position = a_position;
 
         entry.state = BuildState::Settling;
         entry.stateSince = a_job.entry.stateSince;
@@ -511,6 +588,7 @@ namespace Manager {
         entry.built = true;
         entry.rebuildRequested = false;
         entry.builtPosition = a_job.entry.position;
+        entry.hasRebuildPosition = false;
         entry.builtRadius = a_job.builtRadius;
         entry.builtMs = a_job.collectMs + a_outcome.ms;
         entry.shapes = a_job.shapesCount;
@@ -923,11 +1001,13 @@ namespace Manager {
             std::int64_t nextAttempt{};
             RE::FormID refFormID{};
             RE::NiPoint3 position{};
+            RE::NiPoint3 rebuildPosition{};
         };
 
         std::vector<Candidate> candidates;
         std::vector<RE::NiLight*> rebuildQueued;
         std::vector<RE::NiLight*> stale;
+        std::vector<RE::NiLight*> skipped;
 
         g_registry.ForEach([&](RE::NiLight* light, Manager::Entry& entry) {
             if (light == nullptr || active.find(light) == active.end()) {
@@ -951,40 +1031,112 @@ namespace Manager {
             entry.position = light->world.translate;
 
             if (entry.built) {
-                constexpr float posThreshold = 16.0f;
-                const auto dx = entry.position.x - entry.builtPosition.x;
-                const auto dy = entry.position.y - entry.builtPosition.y;
-                const auto dz = entry.position.z - entry.builtPosition.z;
-                const bool moved = dx * dx + dy * dy + dz * dz > posThreshold * posThreshold;
-                if (moved) {
-                    if (!entry.driftDirty) {
-                        entry.driftDirty = true;
-                        entry.lastDirtyFrame = frame;
-                        entry.lastDirtyTime = now;
-                        logger::info(
-                            "Light moved ptr={:x} ref={:08X} pos=({:.1f},{:.1f},{:.1f}) "
-                            "builtPos=({:.1f},{:.1f},{:.1f})",
-                            reinterpret_cast<std::uintptr_t>(light), entry.refFormID, entry.position.x,
-                            entry.position.y, entry.position.z, entry.builtPosition.x, entry.builtPosition.y,
-                            entry.builtPosition.z);
-                    } else if (now - entry.lastDirtyTime >= 0.5f) {
-                        entry.driftDirty = false;
-                        entry.lastDirtyTime = 0.0f;
-                        rebuildQueued.push_back(light);
-                    }
-                } else if (entry.driftDirty) {
+                // One-time 3s window: EMA drives the ongoing center, window mean sets the first rebuild point.
+                if (entry.measurementArmed && !entry.measurementStarted && entry.swingSource != SwingSource::Ligh) {
+                    entry.measurementStarted = true;
+                    entry.measurementActive = true;
+                    entry.measurementStartMs = nowMs;
+                    entry.windowSum = entry.position;
+                    entry.windowCount = 1;
+                    entry.maxSwingDistance = 0.0f;
+                    entry.smoothedCenter = entry.position;
+                    entry.centerUpdateTime = now;
                     entry.driftDirty = false;
                     entry.lastDirtyTime = 0.0f;
+                }
+
+                const float dt = now - entry.centerUpdateTime;
+                if (dt > 0.0f) {
+                    const float alpha = 1.0f - std::exp(-dt / 1.0f);
+                    entry.smoothedCenter.x += (entry.position.x - entry.smoothedCenter.x) * alpha;
+                    entry.smoothedCenter.y += (entry.position.y - entry.smoothedCenter.y) * alpha;
+                    entry.smoothedCenter.z += (entry.position.z - entry.smoothedCenter.z) * alpha;
+                    entry.centerUpdateTime = now;
+
+                    if (entry.measurementActive) {
+                        entry.windowSum.x += entry.position.x;
+                        entry.windowSum.y += entry.position.y;
+                        entry.windowSum.z += entry.position.z;
+                        ++entry.windowCount;
+
+                        const auto delta = entry.position - entry.smoothedCenter;
+                        entry.maxSwingDistance = std::max(entry.maxSwingDistance, delta.GetDistance());
+                    }
+                }
+
+                if (entry.measurementActive && nowMs - entry.measurementStartMs >= 3000) {
+                    const float count = static_cast<float>(entry.windowCount);
+                    entry.smoothedCenter = {entry.windowSum.x / count, entry.windowSum.y / count,
+                                            entry.windowSum.z / count};
+
+                    entry.observedSwing = entry.maxSwingDistance;
+                    entry.swingLimit = std::max(16.0f, 1.5f * entry.observedSwing);
+                    entry.swingSource = SwingSource::Observed;
+                    entry.measurementActive = false;
+                    entry.measurementArmed = false;
+                    entry.driftDirty = false;
+                    entry.lastDirtyTime = 0.0f;
+
+                    if (entry.observedSwing > 48.0f) {
+                        logger::info("swing source=observed({:.1f}) > 48, skipping light ref={:08X} ligh={:08X}",
+                                     entry.observedSwing, entry.refFormID, entry.lighFormID);
+                        skipped.push_back(light);
+                    } else {
+                        logger::info("swing source=observed({:.1f})", entry.observedSwing);
+
+                        if (entry.smoothedCenter.GetSquaredDistance(entry.builtPosition) > 4.0f) {
+                            entry.rebuildPosition = entry.smoothedCenter;
+                            entry.hasRebuildPosition = true;
+                            entry.driftDirty = true;
+                            entry.lastDirtyTime = now;
+                            rebuildQueued.push_back(light);
+                        }
+                    }
+                }
+
+                if (!entry.measurementActive && !entry.hasRebuildPosition) {
+                    // Compare the lagged center to the last build, not the live position: flicker around a
+                    // steady center must not rebuild, while real drift does.
+                    const bool moved = entry.smoothedCenter.GetSquaredDistance(entry.builtPosition) >
+                                       entry.swingLimit * entry.swingLimit;
+                    if (moved) {
+                        if (!entry.driftDirty) {
+                            entry.driftDirty = true;
+                            entry.lastDirtyFrame = frame;
+                            entry.lastDirtyTime = now;
+                            logger::info(
+                                "Light moved ptr={:x} ref={:08X} center=({:.1f},{:.1f},{:.1f}) "
+                                "built=({:.1f},{:.1f},{:.1f}) limit={:.1f}",
+                                reinterpret_cast<std::uintptr_t>(light), entry.refFormID, entry.smoothedCenter.x,
+                                entry.smoothedCenter.y, entry.smoothedCenter.z, entry.builtPosition.x,
+                                entry.builtPosition.y, entry.builtPosition.z, entry.swingLimit);
+                        } else if (now - entry.lastDirtyTime >= 0.5f) {
+                            entry.driftDirty = false;
+                            entry.lastDirtyTime = 0.0f;
+                            rebuildQueued.push_back(light);
+                        }
+                    } else if (entry.driftDirty) {
+                        entry.driftDirty = false;
+                        entry.lastDirtyTime = 0.0f;
+                    }
                 }
             }
 
             if (entry.state == BuildState::Pending || entry.state == BuildState::Settling ||
                 entry.state == BuildState::Failed) {
+                const auto rebuildPos = entry.hasRebuildPosition
+                                            ? entry.rebuildPosition
+                                            : (entry.built ? entry.smoothedCenter : entry.position);
                 candidates.push_back({light, entry.generation, entry.state, entry.lastDirtyFrame, entry.lastDirtyTime,
-                                      entry.nextBuildAttempt, entry.refFormID, entry.position});
+                                      entry.nextBuildAttempt, entry.refFormID, entry.position, rebuildPos});
             }
         });
 
+        for (auto* light : skipped) {
+            if (g_registry.Erase(light)) {
+                g_renderQueue.Push(Manager::EventKind::Release, light);
+            }
+        }
         for (auto* light : rebuildQueued) {
             if (g_registry.RequestRebuild(light)) {
                 Entry entry{};
@@ -1027,7 +1179,7 @@ namespace Manager {
             if (now - c.dirtyTime < g_settleSeconds.load()) continue;
 
             PendingJob job{};
-            if (g_registry.RequestCollect(c.light, c.generation, job)) {
+            if (g_registry.RequestCollect(c.light, c.generation, c.rebuildPosition, job)) {
                 RunCollect(std::move(job));
                 return;
             }
@@ -1142,7 +1294,6 @@ namespace Manager {
         if (g_mainThreadId.load() == 0) g_mainThreadId.store(tid);
         logger::info("[LBF] main thread id={}", tid);
     }
-
 
     void OnPostPostLoad() {
         Ini::LoadSettings();

@@ -165,7 +165,7 @@ namespace Hooks {
                     entry.radius = overlay->radius;
                     entry.cellID = Manager::g_registry.CellID(a_light);
                     entry.firstSeen = Manager::NowMs();
-                    if (Manager::g_registry.Register(a_light, std::move(entry))) {
+                    if (Manager::InitSwing(entry) && Manager::g_registry.Register(a_light, std::move(entry))) {
                         logger::info("AddLight runtime registered ptr={:x} flags={:X} radius={:.1f}",
                                      reinterpret_cast<std::uintptr_t>(a_light), overlay->flags, overlay->radius);
                     }
@@ -219,7 +219,12 @@ namespace Hooks {
                     entry.cellID = cell->GetFormID();
                 }
                 entry.firstSeen = Manager::NowMs();
-                if (Manager::g_registry.Contains(light)) {
+                if (!Manager::InitSwing(entry)) {
+                    if (Manager::g_registry.Contains(light)) {
+                        Manager::g_registry.Erase(light);
+                        Manager::g_renderQueue.Push(Manager::EventKind::Release, light);
+                    }
+                } else if (Manager::g_registry.Contains(light)) {
                     Manager::g_registry.Upsert(light, std::move(entry));
                 } else {
                     const bool registered = Manager::g_registry.Register(light, std::move(entry));
@@ -243,6 +248,7 @@ namespace Hooks {
     void TESObjectREFR_Enable::thunk(RE::TESObjectREFR* a_this, bool a_resetInventory) {
         LogStaticChange(a_this, "Enable", a_resetInventory ? " resetInventory=true" : " resetInventory=false");
         func(a_this, a_resetInventory);
+        Manager::OnRefEnabled(a_this);
     }
 
     void TESObjectREFR_Disable::thunk(RE::TESObjectREFR* a_this) {
@@ -254,6 +260,7 @@ namespace Hooks {
         ScopedDisableGuard guard{g_inDisableHook};
         LogStaticChange(a_this, "Disable");
         func(a_this);
+        Manager::OnRefDisabled(a_this);
     }
 
     void TESObjectREFR_DisableCaller::thunk(RE::TESObjectREFR* a_this, void* a_params) {

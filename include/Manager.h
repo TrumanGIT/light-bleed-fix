@@ -30,6 +30,7 @@ namespace Manager {
     }
 
     enum class BuildState : std::uint8_t { Pending, Settling, Collected, Built, Failed };
+    enum class SwingSource : std::uint8_t { None, Ligh, Observed };
 
     struct Entry {
         RE::FormID refFormID{};
@@ -63,6 +64,24 @@ namespace Manager {
         std::int64_t collectedAt{};
         bool collectStaleLogged{};
         bool hasSlot{};
+        RE::NiPoint3 rebuildPosition{};
+        bool hasRebuildPosition{};
+
+        // flicker swing calibration
+        float knownAmplitude{};
+        float observedSwing{};
+        float swingLimit{};
+        SwingSource swingSource{SwingSource::None};
+        RE::NiPoint3 smoothedCenter{};
+        RE::NiPoint3 windowSum{};
+        float maxSwingDistance{};
+        float centerUpdateTime{};
+        std::uint32_t windowCount{};
+        std::int64_t measurementStartMs{};
+        bool measurementArmed{};
+        bool measurementActive{};
+        bool measurementStarted{};
+        bool wasDisabled{};
     };
 
     struct PendingJob {
@@ -103,7 +122,8 @@ namespace Manager {
         RE::FormID CellID(RE::NiLight* a_light) const;
         bool MarkDirty(RE::NiLight* a_light);
 
-        bool RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, PendingJob& a_job);
+        bool RequestCollect(RE::NiLight* a_light, std::uint32_t a_generation, const RE::NiPoint3& a_position,
+                            PendingJob& a_job);
         bool MarkSettling(RE::NiLight* a_light, std::uint32_t a_generation);
         bool CompleteCollect(RE::NiLight* a_light, std::uint32_t a_generation, CubeDepthMap::CollectResult&& a_result,
                              std::uint32_t a_collectTid, const char** a_dropReason);
@@ -182,6 +202,10 @@ namespace Manager {
     void OnDataLoaded();
     void OnPreLoadGame();
     void OnLoadGame();
+
+    bool InitSwing(Entry& a_entry);
+    void OnRefDisabled(RE::TESObjectREFR* a_ref);
+    void OnRefEnabled(RE::TESObjectREFR* a_ref);
 
     std::size_t CountWithin(const RE::NiPoint3& a_position, float a_radius);
     void MarkNearbyDirty(RE::TESObjectREFR* a_ref);
