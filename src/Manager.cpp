@@ -894,16 +894,6 @@ namespace Manager {
 
     }  // namespace
 
-    static float FlickerAmplitude(const Entry& a_entry) {
-        if (a_entry.lighFormID == 0) {
-            return 0.0f;
-        }
-        if (auto* ligh = RE::TESObjectLIGH::LookupByID<RE::TESObjectLIGH>(a_entry.lighFormID)) {
-            return ligh->data.flickerMovementAmplitude;
-        }
-        return 0.0f;
-    }
-
     void OnGameFrame(float a_delta) {
         const auto frame = g_frameCounter.fetch_add(1) + 1;
         (void)a_delta;
@@ -961,29 +951,22 @@ namespace Manager {
             entry.position = light->world.translate;
 
             if (entry.built) {
-                const float amplitude = FlickerAmplitude(entry);
-                const float posThreshold = std::max(4.0f, 2.0f * amplitude);
-                const float radiusThreshold = entry.builtRadius * 0.02f;
-                float liveRadius = entry.radius;
-                if (auto* overlay = LBF::GetOverlay(light)) {
-                    liveRadius = overlay->radius;
-                }
+                constexpr float posThreshold = 16.0f;
                 const auto dx = entry.position.x - entry.builtPosition.x;
                 const auto dy = entry.position.y - entry.builtPosition.y;
                 const auto dz = entry.position.z - entry.builtPosition.z;
                 const bool moved = dx * dx + dy * dy + dz * dz > posThreshold * posThreshold;
-                const bool resized = std::abs(liveRadius - entry.builtRadius) > radiusThreshold;
-                if (moved || resized) {
+                if (moved) {
                     if (!entry.driftDirty) {
                         entry.driftDirty = true;
                         entry.lastDirtyFrame = frame;
                         entry.lastDirtyTime = now;
                         logger::info(
-                            "Light moved/resized ptr={:x} ref={:08X} pos=({:.1f},{:.1f},{:.1f}) "
-                            "builtPos=({:.1f},{:.1f},{:.1f}) radius={:.1f} builtRadius={:.1f} flickerAmp={:.1f}",
+                            "Light moved ptr={:x} ref={:08X} pos=({:.1f},{:.1f},{:.1f}) "
+                            "builtPos=({:.1f},{:.1f},{:.1f})",
                             reinterpret_cast<std::uintptr_t>(light), entry.refFormID, entry.position.x,
                             entry.position.y, entry.position.z, entry.builtPosition.x, entry.builtPosition.y,
-                            entry.builtPosition.z, liveRadius, entry.builtRadius, amplitude);
+                            entry.builtPosition.z);
                     } else if (now - entry.lastDirtyTime >= 0.5f) {
                         entry.driftDirty = false;
                         entry.lastDirtyTime = 0.0f;

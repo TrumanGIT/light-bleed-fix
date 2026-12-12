@@ -311,6 +311,7 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
         radius = a_entry.radius;
     }
     result.builtRadius = radius;
+    const float collectRadius = radius * 1.15f;
 
     const RE::NiPoint3 lightPosition = a_light->world.translate;
 
@@ -333,8 +334,8 @@ CubeDepthMap::CollectResult CubeDepthMap::Collect(RE::NiLight* a_light, const Ma
         return result;
     }
 
-    const auto touches = [&lightPosition, radius](const RE::NiBound& a_bound) {
-        return lightPosition.GetDistance(a_bound.center) <= radius + a_bound.radius;
+    const auto touches = [&lightPosition, collectRadius](const RE::NiBound& a_bound) {
+        return lightPosition.GetDistance(a_bound.center) <= collectRadius + a_bound.radius;
     };
 
     const float minOccluder = Manager::g_minOccluderRadius.load();
