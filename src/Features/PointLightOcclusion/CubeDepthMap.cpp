@@ -987,8 +987,9 @@ void CubeDepthMap::RefreshOccluders() {
         if (a_entry.cubeSlot >= kMaxOccluders) {
             return;
         }
-        // PositionWS is live; Radius/Slot stay from the built entry.
-        const RE::NiPoint3 position = a_light->world.translate;
+        // PositionWS stays the position the cube was built at (builtPosition); re-anchoring
+        // it to a moved light would sample the cube from the wrong origin.
+        const RE::NiPoint3& position = a_entry.builtPosition;
         refreshed[a_entry.cubeSlot] = {position.x,
                                        position.y,
                                        position.z,

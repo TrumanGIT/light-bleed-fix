@@ -22,7 +22,7 @@ namespace LightBleedFix
 	// Must equal CubeDepthMap.h kCubeMaxLights.
 	static const uint MaxLights = 16;
 	static const float Bias = 0.01;        // in dist/radius units
-	static const float MatchDistSq = 0.0625;  // 0.25 game units
+	static const float MatchDistSq = 24.0 * 24.0;  // 24 units; must stay above the plugin's rebuild move limit (16)
 
 	uint DebugMode() {
 		[loop] for (uint i = 0; i < MaxLights; i++) {
@@ -39,10 +39,12 @@ namespace LightBleedFix
 		float2( 0.519456,  0.767022), float2( 0.185461, -0.893124)
 	};
 
-	// lightPos and pixelPos are camera-relative (same space as light.positionWS / input.WorldPosition)
-	float GetVisibility(float3 lightPos, float3 pixelPos, SamplerState samp)
+	// lightPos and pixelPos are camera-relative (same space as light.positionWS / input.WorldPosition);
+	// worldPositionOffset converts them to world space (FrameBuffer::CameraPosAdjust.xyz).
+	float GetVisibility(float3 lightPos, float3 pixelPos, float3 worldPositionOffset, SamplerState samp)
 	{
-		float3 lightWS = lightPos + FrameBuffer::CameraPosAdjust.xyz;
+		float3 lightWS = lightPos + worldPositionOffset;
+		float3 pixelWS = pixelPos + worldPositionOffset;
 		uint best = 0xFFFFFFFFu;
 		float bestSq = MatchDistSq;
 		const uint debugMode = DebugMode();
@@ -65,7 +67,9 @@ namespace LightBleedFix
 			return (debugMode == 1) ? 0.0 : 1.0;
 
 		OccluderLight o = Lights[best];
-		float3 toPixel = pixelPos - lightPos;
+		// The cube was drawn around the light at its build position (o.PositionWS),
+		// so the live light position must no longer be used as the cube origin.
+		float3 toPixel = pixelWS - o.PositionWS;
 		float dist = length(toPixel) / o.Radius;
 		float softness = o.Pad.x;
 		float stored = 0.0f;
