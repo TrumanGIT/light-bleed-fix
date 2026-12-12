@@ -122,7 +122,7 @@ namespace Manager {
 
         if (a_entry.knownAmplitude > 0.0f) {
             a_entry.swingSource = SwingSource::Ligh;
-            a_entry.swingLimit = std::max(16.0f, 2.0f * a_entry.knownAmplitude);
+            a_entry.swingLimit = 16.0f;
             a_entry.smoothedCenter = a_entry.position;
             a_entry.centerUpdateTime = NowSeconds();
             a_entry.measurementArmed = false;
@@ -1070,7 +1070,7 @@ namespace Manager {
                                             entry.windowSum.z / count};
 
                     entry.observedSwing = entry.maxSwingDistance;
-                    entry.swingLimit = std::max(16.0f, 1.5f * entry.observedSwing);
+                    entry.swingLimit = 16.0f;
                     entry.swingSource = SwingSource::Observed;
                     entry.measurementActive = false;
                     entry.measurementArmed = false;
